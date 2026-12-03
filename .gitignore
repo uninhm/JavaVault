@@ -28,3 +28,6 @@ replay_pid*
 
 keys/
 vaults/
+
+# Maven
+target/
