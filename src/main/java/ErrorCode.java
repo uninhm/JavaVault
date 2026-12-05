@@ -10,6 +10,7 @@ public enum ErrorCode {
     USERNAME_EXISTS(8),
     INVALID_USERNAME(9),
     FILE_TOO_LARGE(10),
+    STORAGE_QUOTA_EXCEEDED(11),
     UNKNOWN_ERROR(999);
 
     private final int code;

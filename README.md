@@ -138,6 +138,7 @@ The server and client exchange Java `DataInputStream`/`DataOutputStream` values 
 | Delete file | 3 | Reserved for implementation |
 | List files | 4 | Reserved for implementation |
 | Create user | 5 | UTF-8 username, UTF-8 password |
+| Get storage usage | 6 | Returns used bytes and account quota |
 
 Responses use integer values from `ErrorCode`:
 
@@ -154,6 +155,7 @@ Responses use integer values from `ErrorCode`:
 | Username already exists | 8 |
 | Invalid username | 9 |
 | File too large | 10 |
+| Storage quota exceeded | 11 |
 | Unknown error | 999 |
 
 File packets encode their payload length as a 64-bit integer so files larger than 2 GiB can be represented.
@@ -179,8 +181,11 @@ Runtime settings are read from environment variables. Defaults are provided for 
 | `JAVAVAULT_DATABASE_PATH` | `runtime/users.db` | Authenticator |
 | `JAVAVAULT_VAULTS_DIR` | `runtime/vaults` | Vault |
 | `JAVAVAULT_MAX_FILE_SIZE_BYTES` | `2000000000` (2 GB) | Client and server upload limit |
+| `JAVAVAULT_MAX_VAULT_STORAGE_BYTES` | `15000000000` (15 GB) | Per-account vault storage quota |
 
 `MAX_FILE_SIZE_BYTES` is also accepted as an alias. Uploads larger than the configured maximum are rejected by the client before transfer and independently by the server while receiving files.
+
+`MAX_VAULT_STORAGE_BYTES` is accepted as an alias for the storage quota. The server counts actual stored bytes, including encryption metadata, and rejects uploads that exceed the account quota. The Vault page displays used storage, percentage, and remaining storage, updating after uploads and deletions.
 
 TLS and store algorithm parameters are implementation constants and are not environment settings:
 

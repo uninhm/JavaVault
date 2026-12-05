@@ -5,7 +5,10 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.io.File;
 import java.io.IOException;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.List;
+import java.util.Locale;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
@@ -40,6 +43,7 @@ public class SSLClientGUI extends JFrame {
     private final JButton refreshButton = new JButton("Refresh");
     private final DefaultListModel<String> fileListModel = new DefaultListModel<>();
     private final JList<String> fileList = new JList<>(fileListModel);
+    private final JLabel storageUsageLabel = new JLabel("Stockage utilisé : —");
     private final JTextArea statusArea = new JTextArea(5, 40);
     private final JProgressBar uploadProgressBar = new JProgressBar(0, 100);
 
@@ -80,6 +84,7 @@ public class SSLClientGUI extends JFrame {
         fileList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         JPanel filesPanel = new JPanel(new BorderLayout(4, 4));
         filesPanel.setBorder(BorderFactory.createTitledBorder("Vault Files"));
+        filesPanel.add(storageUsageLabel, BorderLayout.NORTH);
         filesPanel.add(new JScrollPane(fileList), BorderLayout.CENTER);
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
@@ -202,22 +207,28 @@ public class SSLClientGUI extends JFrame {
         setOperationsEnabled(false);
         status("Loading files...");
 
-        new SwingWorker<Result<List<String>>, Void>() {
+        new SwingWorker<VaultViewData, Void>() {
             @Override
-            protected Result<List<String>> doInBackground() throws Exception {
-                return client.listFiles();
+            protected VaultViewData doInBackground() throws Exception {
+                Result<List<String>> files = client.listFiles();
+                if (files.errorCode() != ErrorCode.SUCCESS) {
+                    return new VaultViewData(files.errorCode(), List.of(), null);
+                }
+                Result<StorageUsage> usage = client.getStorageUsage();
+                return new VaultViewData(usage.errorCode(), files.data(), usage.data());
             }
 
             @Override
             protected void done() {
                 setOperationsEnabled(true);
                 try {
-                    Result<List<String>> result = get();
+                    VaultViewData result = get();
                     fileListModel.clear();
-                    if (result.errorCode() == ErrorCode.SUCCESS) {
-                        for (String fileName : result.data()) {
+                    if (result.errorCode() == ErrorCode.SUCCESS && result.storageUsage() != null) {
+                        for (String fileName : result.files()) {
                             fileListModel.addElement(fileName);
                         }
+                        updateStorageUsage(result.storageUsage());
                         status("Found " + fileListModel.size() + " file(s).");
                     } else {
                         status("Could not list files: " + result.errorCode());
@@ -227,6 +238,21 @@ public class SSLClientGUI extends JFrame {
                 }
             }
         }.execute();
+    }
+
+    private void updateStorageUsage(StorageUsage usage) {
+        DecimalFormat format = new DecimalFormat("0.#",
+                DecimalFormatSymbols.getInstance(Locale.ROOT));
+        double usedGb = usage.usedBytes() / 1_000_000_000.0;
+        double remainingGb = usage.remainingBytes() / 1_000_000_000.0;
+        double quotaGb = usage.quotaBytes() / 1_000_000_000.0;
+        storageUsageLabel.setText("<html>Stockage utilisé : "
+                + format.format(usedGb) + "GB (" + usage.usedPercent() + "%) / "
+                + format.format(quotaGb) + "GB<br>Stockage restant : "
+                + format.format(remainingGb) + "GB</html>");
+    }
+
+    private record VaultViewData(ErrorCode errorCode, List<String> files, StorageUsage storageUsage) {
     }
 
     /** Opens a file chooser and uploads the selected local file. */
@@ -264,9 +290,13 @@ public class SSLClientGUI extends JFrame {
                 uploadProgressBar.setVisible(false);
                 try {
                     ErrorCode result = get();
-                    status(result == ErrorCode.SUCCESS
-                            ? "Uploaded " + file.getName() + "."
-                            : "Upload failed: " + result);
+                    if (result == ErrorCode.SUCCESS) {
+                        status("Uploaded " + file.getName() + ".");
+                    } else if (result == ErrorCode.STORAGE_QUOTA_EXCEEDED) {
+                        status("Upload failed: this account's storage quota is full.");
+                    } else {
+                        status("Upload failed: " + result);
+                    }
                     if (result == ErrorCode.SUCCESS) {
                         refreshFiles();
                     }

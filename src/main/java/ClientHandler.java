@@ -48,6 +48,9 @@ public class ClientHandler implements Runnable {
                     case 5:
                         handleCreateUser(in, out);
                         break;
+                    case 6:
+                        handleStorageUsage(out);
+                        break;
                     default:
                         System.err.println("Unknown operation: " + op);
                         handleUnknownOperation(in, out);
@@ -99,8 +102,10 @@ public class ClientHandler implements Runnable {
 
         try {
             long maxEncryptedSize = AppConfig.maxFileSizeBytes() + FileEncryption.ENVELOPE_OVERHEAD_BYTES;
-            new FileReceiver(in, maxEncryptedSize).receive(vault.getPath());
+            vault.receiveFile(in, maxEncryptedSize, AppConfig.maxVaultStorageBytes());
             out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (StorageQuotaExceededException e) {
+            out.writeInt(ErrorCode.STORAGE_QUOTA_EXCEEDED.getCode());
         } catch (FileTooLargeException e) {
             out.writeInt(ErrorCode.FILE_TOO_LARGE.getCode());
         } catch (FileAlreadyExistsException e) {
@@ -110,6 +115,29 @@ public class ClientHandler implements Runnable {
         } catch (IOException e) {
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         }
+        out.flush();
+    }
+
+    void handleStorageUsage(DataOutputStream out) throws IOException {
+        if (vault == null || username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        long usedBytes;
+        long quotaBytes;
+        try {
+            usedBytes = vault.getStorageUsageBytes();
+            quotaBytes = AppConfig.maxVaultStorageBytes();
+        } catch (IOException e) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+            out.flush();
+            return;
+        }
+        out.writeInt(ErrorCode.SUCCESS.getCode());
+        out.writeLong(usedBytes);
+        out.writeLong(quotaBytes);
         out.flush();
     }
 

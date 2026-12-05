@@ -4,10 +4,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.List;
 
 /**
@@ -98,5 +103,32 @@ class VaultTest {
         // Test that we can't read a deleted file
         assertThrows(NoSuchFileException.class,
                 () -> vault.getFileContent("file1"));
+    }
+
+    @Test
+    void enforcesStorageQuotaAndDeletionFreesSpace() throws Exception {
+        vault.addFile("existing.bin", new byte[8]);
+
+        assertThrows(StorageQuotaExceededException.class,
+                () -> vault.receiveFile(filePacket("incoming.bin", new byte[3]), 100, 10));
+        assertEquals(8, vault.getStorageUsageBytes());
+        assertFalse(java.nio.file.Files.exists(vault.getFilePath("incoming.bin")));
+
+        vault.delete("existing.bin");
+        vault.receiveFile(filePacket("incoming.bin", new byte[3]), 100, 10);
+        assertEquals(3, vault.getStorageUsageBytes());
+    }
+
+    private DataInputStream filePacket(String fileName, byte[] content) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream output = new DataOutputStream(bytes)) {
+            byte[] name = fileName.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            output.writeInt(name.length);
+            output.writeLong(content.length);
+            output.write(name);
+            output.write(content);
+            output.write(MessageDigest.getInstance("SHA-256").digest(content));
+        }
+        return new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
     }
 }

@@ -52,20 +52,20 @@ class FileReceiver {
         this.in.readFully(nameBytes);
         String fileName = new String(nameBytes, java.nio.charset.StandardCharsets.UTF_8);
 
-        if (fileLength > maximumFileSize) {
-            this.in.skipNBytes(fileLength);
-            this.in.skipNBytes(32);
-            throw new FileTooLargeException(maximumFileSize);
-        }
-
         Path directory = path.toAbsolutePath().normalize();
         Path target = directory.resolve(fileName).normalize();
         if (!target.getParent().equals(directory) || target.equals(directory)
                 || fileName.equals(".") || fileName.equals("..")) {
+            discardPayload(fileLength);
             throw new IllegalArgumentException("Invalid file name");
         }
         if (Files.exists(target)) {
+            discardPayload(fileLength);
             throw new FileAlreadyExistsException(target.toString());
+        }
+        if (fileLength > maximumFileSize) {
+            discardPayload(fileLength);
+            throw new FileTooLargeException(fileLength, maximumFileSize);
         }
 
         try {
@@ -98,5 +98,10 @@ class FileReceiver {
             throw exception;
         }
         return fileName;
+    }
+
+    private void discardPayload(long fileLength) throws IOException {
+        this.in.skipNBytes(fileLength);
+        this.in.skipNBytes(32);
     }
 }

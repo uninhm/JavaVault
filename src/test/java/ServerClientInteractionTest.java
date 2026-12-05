@@ -56,6 +56,9 @@ class ServerClientInteractionTest {
 
                 // Authenticate the client
                 assertEquals(ErrorCode.SUCCESS, client.authenticate(TEST_USERNAME, TEST_PASSWORD));
+                Result<StorageUsage> initialUsage = client.getStorageUsage();
+                assertEquals(ErrorCode.SUCCESS, initialUsage.errorCode());
+                assertEquals(AppConfig.maxVaultStorageBytes(), initialUsage.data().quotaBytes());
 
                 // Upload the existing test resource
                 Path source = Path.of("src", "test", "resources", TEST_FILE_NAME);
@@ -65,6 +68,9 @@ class ServerClientInteractionTest {
                         .resolve(TEST_USERNAME)
                         .resolve(TEST_FILE_NAME);
                 assertTrue(FileEncryption.hasEncryptionHeader(storedFile));
+                Result<StorageUsage> updatedUsage = client.getStorageUsage();
+                assertEquals(initialUsage.data().usedBytes() + Files.size(storedFile),
+                        updatedUsage.data().usedBytes());
 
                 // List files in the vault
                 Result<List<String>> files = client.listFiles();
@@ -80,6 +86,8 @@ class ServerClientInteractionTest {
 
                 // Delete the file
                 assertEquals(ErrorCode.SUCCESS, client.deleteFile(TEST_FILE_NAME));
+                Result<StorageUsage> afterDelete = client.getStorageUsage();
+                assertEquals(initialUsage.data().usedBytes(), afterDelete.data().usedBytes());
             }
 
             serverThread.join(5000);

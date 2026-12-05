@@ -1,6 +1,7 @@
 /** Environment-backed runtime configuration for JavaVault. */
 final class AppConfig {
     private static final long DEFAULT_MAX_FILE_SIZE_BYTES = 2_000_000_000L;
+    private static final long DEFAULT_MAX_VAULT_STORAGE_BYTES = 15_000_000_000L;
     private static final long MAX_FILE_SIZE_LIMIT = Long.MAX_VALUE - FileEncryption.ENVELOPE_OVERHEAD_BYTES;
 
     private AppConfig() {
@@ -57,6 +58,27 @@ final class AppConfig {
             return maxFileSize;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("Invalid long setting JAVAVAULT_MAX_FILE_SIZE_BYTES: " + value, e);
+        }
+    }
+
+    /** Returns the configured per-account storage quota, defaulting to 15 GB. */
+    static long maxVaultStorageBytes() {
+        return parseMaxVaultStorageBytes(string(
+                "JAVAVAULT_MAX_VAULT_STORAGE_BYTES", "MAX_VAULT_STORAGE_BYTES", null));
+    }
+
+    static long parseMaxVaultStorageBytes(String value) {
+        if (value == null || value.isBlank()) {
+            return DEFAULT_MAX_VAULT_STORAGE_BYTES;
+        }
+        try {
+            long quota = Long.parseLong(value.trim());
+            if (quota <= 0) {
+                throw new IllegalArgumentException("Vault storage quota must be positive");
+            }
+            return quota;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid long setting JAVAVAULT_MAX_VAULT_STORAGE_BYTES: " + value, e);
         }
     }
 

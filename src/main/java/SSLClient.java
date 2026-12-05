@@ -214,6 +214,18 @@ public class SSLClient implements AutoCloseable {
         return new Result<>(reply, files);
     }
 
+    /** Retrieves the authenticated account's used storage and quota. */
+    public Result<StorageUsage> getStorageUsage() throws java.io.IOException {
+        out.writeInt(OperationCode.GET_STORAGE_USAGE.getCode());
+        out.flush();
+
+        ErrorCode reply = ErrorCode.fromCode(in.readInt());
+        if (reply != ErrorCode.SUCCESS) {
+            return new Result<>(reply);
+        }
+        return new Result<>(reply, new StorageUsage(in.readLong(), in.readLong()));
+    }
+
     /**
      * Creates a new JavaVault account.
      *
