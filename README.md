@@ -1,5 +1,72 @@
 # JavaVault
 
+## Exact testing instructions
+
+Run these commands from the project root.
+
+### 1. Requirements
+
+Use JDK 17 or newer and Maven 3.8 or newer.
+
+```bash
+java -version
+mvn -version
+```
+
+If the terminal does not use JDK 17, select it for this terminal:
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64
+export PATH="$JAVA_HOME/bin:$PATH"
+```
+
+The path may differ on another machine.
+
+### 2. Create the test TLS certificates
+
+```bash
+bash setup_example_runtime.sh
+mvn compile dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
+```
+
+This creates `runtime/keys/server.p12`, `runtime/keys/server.cer`, and `runtime/keys/client_truststore.p12`. The development TLS and test database passwords are `changeit`.
+
+### 3. Run the server
+
+In terminal 1:
+
+```bash
+java -cp "target/classes:$(cat target/runtime.classpath)" SSLServer
+```
+
+Leave this terminal running. The server listens on `localhost:8443` by default.
+
+### 4. Run the graphical client
+
+In terminal 2:
+
+```bash
+java -cp "target/classes:$(cat target/runtime.classpath)" SSLClientGUI
+```
+
+Use **Create Account** to register the first account. Passwords require at least 12 characters, with uppercase, lowercase, digit, and special-character characters. Then enter the new username and password and select **Connect**.
+
+If the GUI appears too small on a high-DPI display:
+
+```bash
+java -Dsun.java2d.uiScale=2 -cp "target/classes:$(cat target/runtime.classpath)" SSLClientGUI
+```
+
+### 5. Run the automated tests
+
+In terminal 3:
+
+```bash
+mvn test
+```
+
+Tests currently share the runtime database and vault directories by default. Use separate `JAVAVAULT_DATABASE_PATH` and `JAVAVAULT_VAULTS_DIR` values when test isolation is required.
+
 JavaVault is a Maven-based Java prototype for storing and retrieving user files through a TLS-protected client/server connection.
 
 The server listens with a TLS 1.3 socket and handles authentication and vault operations. With the default configuration, vault contents are stored in separate directories under `runtime/vaults`, while test credentials and runtime certificates are kept under `runtime/keys/`.
@@ -44,27 +111,11 @@ runtime/
 
 ## Build and test
 
-Compile the project:
+For setup, server, GUI, and test commands, use **Exact testing instructions** at the top of this README.
 
-```bash
-mvn compile
-```
+## TLS setup details
 
-Run the tests:
-
-```bash
-mvn test
-```
-
-Run a full Maven build:
-
-```bash
-mvn package
-```
-
-## TLS setup
-
-The application expects these files:
+The setup script generates the development TLS files under `runtime/keys/`:
 
 ```text
 runtime/keys/server.p12
@@ -72,37 +123,7 @@ runtime/keys/server.cer
 runtime/keys/client_truststore.p12
 ```
 
-The server keystore and client truststore both currently use the password `changeit`.
-
-You can recreate the development certificates from the project root:
-
-```bash
-$ bash setup_runtime.sh
-```
-
-> These are development certificates. Replace them and the credentials with environment-specific secrets before any real deployment. Also, don't use this project for a real deployment xD.
-
-## Run the demo
-
-Compile first and build a runtime classpath:
-
-```bash
-mvn compile dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
-```
-
-Start the server:
-
-```bash
-java -cp "target/classes:$(cat target/runtime.classpath)" SSLServer
-```
-
-In another terminal, start the client:
-
-```bash
-java -cp "target/classes:$(cat target/runtime.classpath)" SSLClient
-```
-
-With the default configuration, the server listens on `localhost:8443`. Set `JAVAVAULT_HOST`, `JAVAVAULT_PORT`, and the TLS variables to change the connection settings.
+These are development certificates. Replace them and the configured passwords before any real deployment.
 
 ## Wire protocol
 
@@ -163,10 +184,6 @@ Password hashing parameters are implementation constants in `Authenticator.java`
 
 Short aliases such as `HOST`, `PORT`, and `KEYSTORE_PASSWORD` are also accepted for compatibility. The `JAVAVAULT_*` variables take precedence.
 
-## Future improvements
-
-This section lists useful features that could improve the prototype.
-
 ### GUI settings
 
 The Swing client could store its configuration in a user-specific directory, such as `~/.config/JavaVaultGUI/`, instead of requiring environment variables or rebuilding the application to change connection details.
@@ -200,23 +217,4 @@ Credentials and passwords should not be stored in the settings file. If the GUI 
 - Improve protocol security, authentication, and authorization checks
 - Add documentation for each settings file and environment-variable precedence
 - Tests currently use the same runtime database and vault directories as normal application runs (`JAVAVAULT_DATABASE_PATH` and `JAVAVAULT_VAULTS_DIR`), so test data or credentials may affect real runtime data. Use separate environment variables or temporary directories before running tests in the future.
-
-## Run the Swing GUI
-
-After compiling the project and building the runtime classpath, start the graphical client in another terminal:
-
-```bash
-java -cp "target/classes:$(cat target/runtime.classpath)" SSLClientGUI
-```
-
-The GUI can also be launched after compilation with the shorter command:
-
-```bash
-java -cp target/classes/ SSLClientGUI
-```
-
-If the GUI looks too small, especially on a high-DPI display, run it with Java 2D UI scaling enabled:
-
-```bash
-java -Dsun.java2d.uiScale=2 -cp target/classes/ SSLClientGUI
-```
+- The operation number is sent as an integer (4 bytes) when 2 would suffice.
