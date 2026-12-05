@@ -24,6 +24,10 @@ import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 
+/**
+ * Swing desktop interface for authenticating with and managing a JavaVault server.
+ * Network operations run in SwingWorker background threads so the UI remains responsive.
+ */
 public class SSLClientGUI extends JFrame {
     private final JTextField usernameField = new JTextField("testuser", 18);
     private final JPasswordField passwordField = new JPasswordField("changeit", 18);
@@ -38,6 +42,9 @@ public class SSLClientGUI extends JFrame {
 
     private SSLClient client;
 
+    /**
+     * Constructs the JavaVault client window and initializes its controls.
+     */
     public SSLClientGUI() {
         super("JavaVault Client");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
@@ -109,6 +116,11 @@ public class SSLClientGUI extends JFrame {
         setLocationRelativeTo(null);
     }
 
+    /**
+     * Enables or disables vault operations.
+     *
+     * @param enabled true to enable vault operations, false to disable them
+     */
     private void setOperationsEnabled(boolean enabled) {
         uploadButton.setEnabled(enabled);
         downloadButton.setEnabled(enabled);
@@ -116,6 +128,10 @@ public class SSLClientGUI extends JFrame {
         refreshButton.setEnabled(enabled);
     }
 
+    /**
+     * Opens an SSL connection and authenticates using the entered credentials.
+     * Credentials are cleared after the authentication attempt.
+     */
     private void connect() {
         String username = usernameField.getText().trim();
         char[] password = passwordField.getPassword();
@@ -166,6 +182,9 @@ public class SSLClientGUI extends JFrame {
         }.execute();
     }
 
+    /**
+     * Refreshes the file list displayed for the authenticated user.
+     */
     private void refreshFiles() {
         if (client == null) {
             return;
@@ -200,6 +219,7 @@ public class SSLClientGUI extends JFrame {
         }.execute();
     }
 
+    /** Opens a file chooser and uploads the selected local file. */
     private void uploadFile() {
         if (client == null) {
             return;
@@ -237,6 +257,7 @@ public class SSLClientGUI extends JFrame {
         }.execute();
     }
 
+    /** Downloads the currently selected vault file to a chosen local folder. */
     private void downloadFile() {
         if (client == null) {
             return;
@@ -279,6 +300,10 @@ public class SSLClientGUI extends JFrame {
         }.execute();
     }
 
+    /**
+     * Deletes the selected file from the vault.
+     * Asks for user confirmation before proceeding with the deletion.
+     */
     private void deleteFile() {
         if (client == null) {
             return;
@@ -324,12 +349,18 @@ public class SSLClientGUI extends JFrame {
         }.execute();
     }
 
+    /**
+     * Enables or disables login controls.
+     *
+     * @param enabled true to enable login controls, false to disable them
+     */
     private void setButtonsEnabled(boolean enabled) {
         connectButton.setEnabled(enabled);
         usernameField.setEnabled(enabled);
         passwordField.setEnabled(enabled);
     }
 
+    /** Closes the active SSL client, if one exists. */
     private void closeClient() {
         if (client != null) {
             try {
@@ -340,10 +371,21 @@ public class SSLClientGUI extends JFrame {
         }
     }
 
+    /**
+     * Displays a message in the status area.
+     *
+     * @param message message to display
+     */
     private void status(String message) {
         statusArea.setText(message);
     }
 
+    /**
+     * Extracts a readable message from an exception or Swing execution exception.
+     *
+     * @param exception exception to inspect
+     * @return the underlying error message or its exception class name
+     */
     private static String exceptionMessage(Exception exception) {
         Throwable cause = exception;
         if (exception instanceof java.util.concurrent.ExecutionException
@@ -354,6 +396,11 @@ public class SSLClientGUI extends JFrame {
         return message == null || message.isBlank() ? cause.getClass().getSimpleName() : message;
     }
 
+    /**
+     * Starts the JavaVault Swing application on the event-dispatch thread.
+     *
+     * @param args command-line arguments, currently unused
+     */
     public static void main(String[] args) {
         SwingUtilities.invokeLater(() -> {
             new SSLClientGUI().setVisible(true);
