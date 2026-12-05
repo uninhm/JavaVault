@@ -12,12 +12,8 @@ public class SSLServer {
         String keystorePath = AppConfig.keystorePath();
         String keystorePassword = AppConfig.keystorePassword();
 
-        // Initialize the authenticator to manage user credentials
-        Authenticator authenticator = new Authenticator();
-
-        // Only for testing purposes. A demo account is created for initial testing.
-        // TODO: Remove this block in the production version
-        authenticator.createUserIfMissing("testuser", "changeit");
+        // Initialize the authenticator and database without creating a demo account.
+        new Authenticator();
 
         // Load the server keystore
         KeyStore keyStore = KeyStore.getInstance(KEYSTORE_TYPE);

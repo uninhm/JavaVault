@@ -31,9 +31,9 @@ class AuthenticatorTest {
     /** Creates a user and verifies that the password can be checked. */
     @Test
     void createsAndChecksUser() {
-        authenticator.createUser("alice", "secret-password");
+        authenticator.createUser("alice", "StrongPassword!1");
 
-        assertTrue(authenticator.checkPassword("alice", "secret-password"));
+        assertTrue(authenticator.checkPassword("alice", "StrongPassword!1"));
         assertFalse(authenticator.checkPassword("alice", "wrong-password"));
         assertFalse(authenticator.checkPassword("unknown", "secret-password"));
     }
@@ -41,38 +41,40 @@ class AuthenticatorTest {
     /** Updates a password and prevents the old password from authenticating. */
     @Test
     void changesPassword() {
-        authenticator.createUser("bob", "old-password");
-        authenticator.setPassword("bob", "new-password");
+        authenticator.createUser("bob", "OldPassword!123");
+        authenticator.setPassword("bob", "NewPassword!456");
 
-        assertFalse(authenticator.checkPassword("bob", "old-password"));
-        assertTrue(authenticator.checkPassword("bob", "new-password"));
+        assertFalse(authenticator.checkPassword("bob", "OldPassword!123"));
+        assertTrue(authenticator.checkPassword("bob", "NewPassword!456"));
     }
 
-    /** Supports creating a user first and setting a password later. */
+    /** Supports creating a user first and setting a strong password later. */
     @Test
     void createsPasswordlessUserThenSetsPassword() {
         authenticator.createUser("charlie");
         assertFalse(authenticator.checkPassword("charlie", "anything"));
 
-        authenticator.setPassword("charlie", "password");
-        assertTrue(authenticator.checkPassword("charlie", "password"));
+        authenticator.setPassword("charlie", "StrongCharlie!2");
+        assertTrue(authenticator.checkPassword("charlie", "StrongCharlie!2"));
     }
 
-    /** Rejects duplicate users and password changes for unknown users. */
+    /** Rejects duplicate users, weak passwords, and password changes for unknown users. */
     @Test
     void rejectsInvalidUserOperations() {
-        authenticator.createUser("alice", "secret");
+        authenticator.createUser("alice", "StrongAlice!123");
 
         assertThrows(IllegalStateException.class,
-                () -> authenticator.createUser("alice", "another-secret"));
+                () -> authenticator.createUser("alice", "AnotherStrong!456"));
         assertThrows(IllegalArgumentException.class,
-                () -> authenticator.setPassword("unknown", "secret"));
+                () -> authenticator.createUser("weak-user", "weakpassword"));
+        assertThrows(IllegalArgumentException.class,
+                () -> authenticator.setPassword("unknown", "StrongUnknown!789"));
     }
 
     /** Confirms that plaintext passwords are not stored in SQLite. */
     @Test
     void storesOnlyHashedPassword() throws Exception {
-        authenticator.createUser("alice", "plaintext-value");
+        authenticator.createUser("alice", "PlaintextValue!123");
 
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + databasePath);
              Statement statement = connection.createStatement();
@@ -81,7 +83,7 @@ class AuthenticatorTest {
             result.next();
             String storedHash = result.getString("password_hash");
 
-            assertFalse(storedHash.contains("plaintext-value"));
+            assertFalse(storedHash.contains("PlaintextValue!123"));
             assertTrue(storedHash.startsWith("pbkdf2-sha256$"));
         }
 

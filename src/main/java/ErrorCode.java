@@ -6,6 +6,9 @@ public enum ErrorCode {
     INVALID_OPERATION(4),
     INTERNAL_SERVER_ERROR(5),
     NOT_AUTHENTICATED(6),
+    WEAK_PASSWORD(7),
+    USERNAME_EXISTS(8),
+    INVALID_USERNAME(9),
     UNKNOWN_ERROR(999);
 
     private final int code;

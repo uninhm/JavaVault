@@ -29,9 +29,10 @@ import javax.swing.SwingWorker;
  * Network operations run in SwingWorker background threads so the UI remains responsive.
  */
 public class SSLClientGUI extends JFrame {
-    private final JTextField usernameField = new JTextField("testuser", 18);
-    private final JPasswordField passwordField = new JPasswordField("changeit", 18);
+    private final JTextField usernameField = new JTextField("", 18);
+    private final JPasswordField passwordField = new JPasswordField("", 18);
     private final JButton connectButton = new JButton("Connect");
+    private final JButton createAccountButton = new JButton("Create Account");
     private final JButton uploadButton = new JButton("Upload");
     private final JButton downloadButton = new JButton("Download");
     private final JButton deleteButton = new JButton("Delete");
@@ -71,6 +72,9 @@ public class SSLClientGUI extends JFrame {
         constraints.gridy = 2;
         loginPanel.add(connectButton, constraints);
 
+        constraints.gridy = 3;
+        loginPanel.add(createAccountButton, constraints);
+
         fileList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         JPanel filesPanel = new JPanel(new BorderLayout(4, 4));
         filesPanel.setBorder(BorderFactory.createTitledBorder("Vault Files"));
@@ -100,6 +104,7 @@ public class SSLClientGUI extends JFrame {
         setOperationsEnabled(false);
 
         connectButton.addActionListener(event -> connect());
+        createAccountButton.addActionListener(event -> createAccount());
         refreshButton.addActionListener(event -> refreshFiles());
         uploadButton.addActionListener(event -> uploadFile());
         downloadButton.addActionListener(event -> downloadFile());
@@ -356,6 +361,7 @@ public class SSLClientGUI extends JFrame {
      */
     private void setButtonsEnabled(boolean enabled) {
         connectButton.setEnabled(enabled);
+        createAccountButton.setEnabled(enabled);
         usernameField.setEnabled(enabled);
         passwordField.setEnabled(enabled);
     }
@@ -405,5 +411,115 @@ public class SSLClientGUI extends JFrame {
         SwingUtilities.invokeLater(() -> {
             new SSLClientGUI().setVisible(true);
         });
+    }
+
+    /**
+     * Opens a dialog and creates a new account using the entered credentials.
+     * Passwords are validated locally before they are sent to the server.
+     */
+    private void createAccount() {
+        JTextField newUsername = new JTextField(18);
+        JPasswordField newPassword = new JPasswordField(18);
+        JPasswordField confirmPassword = new JPasswordField(18);
+
+        JPanel panel = new JPanel(new GridBagLayout());
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.insets = new Insets(4, 4, 4, 4);
+        constraints.fill = GridBagConstraints.HORIZONTAL;
+
+        constraints.gridx = 0;
+        constraints.gridy = 0;
+        panel.add(new JLabel("Username:"), constraints);
+        constraints.gridx = 1;
+        panel.add(newUsername, constraints);
+
+        constraints.gridx = 0;
+        constraints.gridy = 1;
+        panel.add(new JLabel("Password:"), constraints);
+        constraints.gridx = 1;
+        panel.add(newPassword, constraints);
+
+        constraints.gridx = 0;
+        constraints.gridy = 2;
+        panel.add(new JLabel("Confirm:"), constraints);
+        constraints.gridx = 1;
+        panel.add(confirmPassword, constraints);
+
+        constraints.gridx = 0;
+        constraints.gridy = 3;
+        constraints.gridwidth = 2;
+        panel.add(new JLabel(PasswordPolicy.requirementsDescription()), constraints);
+
+        int answer = JOptionPane.showConfirmDialog(this, panel,
+                "Create Account", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE);
+        if (answer != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String username = newUsername.getText().trim();
+        char[] password = newPassword.getPassword();
+        char[] confirmation = confirmPassword.getPassword();
+
+        if (!java.util.Arrays.equals(password, confirmation)) {
+            status("Passwords do not match.");
+            java.util.Arrays.fill(password, '\0');
+            java.util.Arrays.fill(confirmation, '\0');
+            return;
+        }
+
+        try {
+            PasswordPolicy.validate(new String(password));
+        } catch (IllegalArgumentException exception) {
+            status(exception.getMessage());
+            java.util.Arrays.fill(password, '\0');
+            java.util.Arrays.fill(confirmation, '\0');
+            return;
+        }
+
+        setButtonsEnabled(false);
+        status("Creating account...");
+
+        new SwingWorker<ErrorCode, Void>() {
+            private SSLClient registrationClient;
+
+            @Override
+            protected ErrorCode doInBackground() throws Exception {
+                registrationClient = new SSLClient();
+                return registrationClient.createUser(username, new String(password));
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    ErrorCode result = get();
+                    switch (result) {
+                        case SUCCESS -> {
+                            usernameField.setText(username);
+                            passwordField.setText("");
+                            status("Account created. Enter its password and connect.");
+                        }
+                        case WEAK_PASSWORD -> status("Weak password: "
+                                + PasswordPolicy.requirementsDescription());
+                        case USERNAME_EXISTS -> status("That username is already in use.");
+                        case INVALID_USERNAME -> status("Invalid username. "
+                                + "Use 3-32 letters, digits, '.', '_', or '-'.");
+                        default -> status("Account creation failed: " + result);
+                    }
+                } catch (Exception exception) {
+                    status("Account creation failed: " + exceptionMessage(exception));
+                } finally {
+                    java.util.Arrays.fill(password, '\0');
+                    java.util.Arrays.fill(confirmation, '\0');
+                    if (registrationClient != null) {
+                        try {
+                            registrationClient.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                    setButtonsEnabled(true);
+                }
+            }
+        }.execute();
     }
 }

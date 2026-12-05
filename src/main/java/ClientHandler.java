@@ -42,6 +42,9 @@ public class ClientHandler implements Runnable {
                     case 4:
                         handleListFiles(in, out);
                         break;
+                    case 5:
+                        handleCreateUser(in, out);
+                        break;
                     default:
                         System.err.println("Unknown operation: " + op);
                         handleUnknownOperation(in, out);
@@ -159,6 +162,39 @@ public class ClientHandler implements Runnable {
                 out.writeUTF(fileName);
             }
         } catch (IOException e) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        }
+        out.flush();
+    }
+
+    /**
+     * Handles a new-account request.
+     *
+     * @param in request input stream
+     * @param out response output stream
+     * @throws IOException if protocol communication fails
+     */
+    void handleCreateUser(DataInputStream in, DataOutputStream out) throws IOException {
+        String username = in.readUTF();
+        String password = in.readUTF();
+        Authenticator authenticator = new Authenticator();
+
+        try {
+            if (!authenticator.isUsernameAvailable(username)) {
+                out.writeInt(ErrorCode.USERNAME_EXISTS.getCode());
+                out.flush();
+                return;
+            }
+
+            authenticator.createUser(username, password);
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().startsWith("Weak password")) {
+                out.writeInt(ErrorCode.WEAK_PASSWORD.getCode());
+            } else {
+                out.writeInt(ErrorCode.INVALID_USERNAME.getCode());
+            }
+        } catch (IllegalStateException e) {
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         }
         out.flush();

@@ -3,7 +3,8 @@ public enum OperationCode {
     SEND_FILE(1),
     GET_FILE(2),
     DELETE_FILE(3),
-    LIST_FILES(4);
+    LIST_FILES(4),
+    CREATE_USER(5);
 
     private final int code;
 

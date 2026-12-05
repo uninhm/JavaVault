@@ -14,10 +14,11 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** End-to-end test of authentication and vault operations over a socket. */
+/** End-to-end test of authentication and vault operations over a socket.
+ * The server creates no demo account; reset this test's own credential fixture. */
 class ServerClientInteractionTest {
-    private static final String TEST_USERNAME = "testuser";
-    private static final String TEST_PASSWORD = "changeit";
+    private static final String TEST_USERNAME = "javatest_f7C91xQm_4Z2";
+    private static final String TEST_PASSWORD = "StrongTestUser!123";
     private static final String TEST_FILE_NAME = "test.txt";
 
     @TempDir
@@ -28,7 +29,11 @@ class ServerClientInteractionTest {
     void serverAndClientAuthenticateAndManageFile() throws Exception {
         // Create the temporary demo credential used by this interaction test.
         Authenticator authenticator = new Authenticator();
-        authenticator.createUserIfMissing(TEST_USERNAME, TEST_PASSWORD);
+        if (authenticator.isUsernameAvailable(TEST_USERNAME)) {
+            authenticator.createUser(TEST_USERNAME, TEST_PASSWORD);
+        } else {
+            authenticator.setPassword(TEST_USERNAME, TEST_PASSWORD);
+        }
         Files.deleteIfExists(Path.of(AppConfig.vaultsDir()).resolve(TEST_USERNAME + "/" + TEST_FILE_NAME));
 
         try (ServerSocket server = new ServerSocket(0)) {

@@ -114,6 +114,22 @@ public class SSLClient implements AutoCloseable {
         return new Result<>(reply, files);
     }
 
+    /**
+     * Creates a new JavaVault account.
+     *
+     * @param username account name
+     * @param password plaintext password
+     * @return server result code
+     * @throws java.io.IOException if network communication fails
+     */
+    public ErrorCode createUser(String username, String password) throws java.io.IOException {
+        out.writeInt(OperationCode.CREATE_USER.getCode());
+        out.writeUTF(username);
+        out.writeUTF(password);
+        out.flush();
+        return ErrorCode.fromCode(in.readInt());
+    }
+
     @Override
     public void close() throws java.io.IOException {
         in.close();

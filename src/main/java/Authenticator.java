@@ -174,6 +174,27 @@ class Authenticator {
         }
     }
 
+    /**
+     * Checks whether a username can be registered.
+     *
+     * @param username account name to check
+     * @return {@code true} if no account has this name
+     */
+    public boolean isUsernameAvailable(String username) {
+        validateUsername(username);
+
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT 1 FROM users WHERE username = ?")) {
+            statement.setString(1, username);
+            try (ResultSet result = statement.executeQuery()) {
+                return !result.next();
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not check username availability", e);
+        }
+    }
+
     private void initializeDatabase() {
         try (Connection connection = openConnection();
              Statement statement = connection.createStatement()) {
@@ -240,15 +261,14 @@ class Authenticator {
     }
 
     private void validateUsername(String username) {
-        if (username == null || username.isBlank()) {
-            throw new IllegalArgumentException("Username must not be blank");
+        if (username == null || !username.matches("[A-Za-z0-9._-]{3,32}")) {
+            throw new IllegalArgumentException(
+                    "Username must be 3-32 characters and use only letters, digits, '.', '_', or '-'.");
         }
     }
 
     private void validatePassword(String password) {
-        if (password == null || password.isBlank()) {
-            throw new IllegalArgumentException("Password must not be blank");
-        }
+        PasswordPolicy.validate(password);
     }
 
     private IllegalStateException databaseException(String message, SQLException cause) {

@@ -104,13 +104,6 @@ java -cp "target/classes:$(cat target/runtime.classpath)" SSLClient
 
 With the default configuration, the server listens on `localhost:8443`. Set `JAVAVAULT_HOST`, `JAVAVAULT_PORT`, and the TLS variables to change the connection settings.
 
-The demo client currently authenticates with:
-
-```text
-username: testuser
-password: changeit
-```
-
 ## Wire protocol
 
 The server and client exchange Java `DataInputStream`/`DataOutputStream` values over the TLS socket.
@@ -122,6 +115,7 @@ The server and client exchange Java `DataInputStream`/`DataOutputStream` values 
 | Get file | 2 | Reserved for implementation |
 | Delete file | 3 | Reserved for implementation |
 | List files | 4 | Reserved for implementation |
+| Create user | 5 | UTF-8 username, UTF-8 password |
 
 Responses use integer values from `ErrorCode`:
 
@@ -134,6 +128,9 @@ Responses use integer values from `ErrorCode`:
 | Invalid operation | 4 |
 | Internal server error | 5 |
 | Not authenticated | 6 |
+| Weak password | 7 |
+| Username already exists | 8 |
+| Invalid username | 9 |
 | Unknown error | 999 |
 
 ## Configuration
@@ -188,7 +185,7 @@ A Settings menu could open a dialog for editing the server host and port, with v
 
 Credentials and passwords should not be stored in the settings file. If the GUI ever offers credential persistence, it should use an operating-system secure credential store rather than plain text.
 
-### Additional improvements
+### Additional improvements (known limitations)
 
 - Replace prototype demo credentials with proper account creation and management
 - Improve TLS certificate setup and certificate-validation errors
@@ -202,6 +199,7 @@ Credentials and passwords should not be stored in the settings file. If the GUI 
 - Add logging with configurable verbosity
 - Improve protocol security, authentication, and authorization checks
 - Add documentation for each settings file and environment-variable precedence
+- Tests currently use the same runtime database and vault directories as normal application runs (`JAVAVAULT_DATABASE_PATH` and `JAVAVAULT_VAULTS_DIR`), so test data or credentials may affect real runtime data. Use separate environment variables or temporary directories before running tests in the future.
 
 ## Run the Swing GUI
 
