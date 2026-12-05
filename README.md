@@ -202,3 +202,23 @@ Credentials and passwords should not be stored in the settings file. If the GUI 
 - Add logging with configurable verbosity
 - Improve protocol security, authentication, and authorization checks
 - Add documentation for each settings file and environment-variable precedence
+
+## Run the Swing GUI
+
+After compiling the project and building the runtime classpath, start the graphical client in another terminal:
+
+```bash
+java -cp "target/classes:$(cat target/runtime.classpath)" SSLClientGUI
+```
+
+The GUI can also be launched after compilation with the shorter command:
+
+```bash
+java -cp target/classes/ SSLClientGUI
+```
+
+If the GUI looks too small, especially on a high-DPI display, run it with Java 2D UI scaling enabled:
+
+```bash
+java -Dsun.java2d.uiScale=2 -cp target/classes/ SSLClientGUI
+```
