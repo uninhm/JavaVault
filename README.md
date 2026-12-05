@@ -165,3 +165,40 @@ Password hashing parameters are implementation constants in `Authenticator.java`
 - Hash size: `32` bytes
 
 Short aliases such as `HOST`, `PORT`, and `KEYSTORE_PASSWORD` are also accepted for compatibility. The `JAVAVAULT_*` variables take precedence.
+
+## Future improvements
+
+This section lists useful features that could improve the prototype.
+
+### GUI settings
+
+The Swing client could store its configuration in a user-specific directory, such as `~/.config/JavaVaultGUI/`, instead of requiring environment variables or rebuilding the application to change connection details.
+
+Suggested settings include:
+
+- Server host name or IP address
+- Server port
+- Last successfully used username
+- Preferred download directory
+- Window size and position
+- TLS trust-store and password locations
+- Whether to remember non-sensitive preferences between launches
+
+A Settings menu could open a dialog for editing the server host and port, with validation and a save/reset-to-defaults action. Saved settings could be loaded at startup and used by `SSLClient`; environment variables should continue to override or serve as defaults for headless and deployment use.
+
+Credentials and passwords should not be stored in the settings file. If the GUI ever offers credential persistence, it should use an operating-system secure credential store rather than plain text.
+
+### Additional improvements
+
+- Replace prototype demo credentials with proper account creation and management
+- Improve TLS certificate setup and certificate-validation errors
+- Add file progress indicators and cancellation for uploads and downloads
+- Improve list, sorting, filtering, and refresh behavior
+- Add reconnect and disconnect controls
+- Confirm destructive operations consistently and show operation history
+- Add automated GUI tests and improve integration-test isolation
+- Keep test vaults isolated from real runtime files
+- Add packaging for Linux, macOS, and Windows
+- Add logging with configurable verbosity
+- Improve protocol security, authentication, and authorization checks
+- Add documentation for each settings file and environment-variable precedence
