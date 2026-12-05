@@ -26,6 +26,9 @@ replay_pid*
 # IntelliJ IDEA
 .idea/
 
+# VS Code
+.vscode/
+
 keys/
 vaults/
 
