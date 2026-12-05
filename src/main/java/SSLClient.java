@@ -43,6 +43,13 @@ public class SSLClient implements AutoCloseable {
         in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
     }
 
+    /**
+     * Creates an SSLClient using the provided input and output streams.
+     * This constructor is primarily intended for testing purposes,
+     * allowing the use of mock streams instead of a real socket connection.
+     * @param in
+     * @param out
+     */
     SSLClient(DataInputStream in, DataOutputStream out) {
         this.socket = null;
         this.in = in;
