@@ -1,6 +1,9 @@
 import java.io.*;
 import java.net.Socket;
 
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.NoSuchFileException;
+
 public class ClientHandler implements Runnable {
     Socket clientSocket;
     String username;
@@ -100,7 +103,7 @@ public class ClientHandler implements Runnable {
             out.writeInt(ErrorCode.SUCCESS.getCode());
         } catch (FileTooLargeException e) {
             out.writeInt(ErrorCode.FILE_TOO_LARGE.getCode());
-        } catch (java.nio.file.FileAlreadyExistsException e) {
+        } catch (FileAlreadyExistsException e) {
             out.writeInt(ErrorCode.FILE_ALREADY_EXISTS.getCode());
         } catch (IllegalArgumentException e) {
             out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
@@ -142,7 +145,7 @@ public class ClientHandler implements Runnable {
         try {
             vault.delete(fileName);
             out.writeInt(ErrorCode.SUCCESS.getCode());
-        } catch (java.nio.file.NoSuchFileException e) {
+        } catch (NoSuchFileException e) {
             out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
         } catch (IOException e) {
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());

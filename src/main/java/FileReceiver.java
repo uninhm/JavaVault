@@ -1,7 +1,11 @@
 import java.io.DataInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.nio.file.FileAlreadyExistsException;
+
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -54,14 +58,14 @@ class FileReceiver {
             throw new FileTooLargeException(maximumFileSize);
         }
 
-        java.nio.file.Path directory = path.toAbsolutePath().normalize();
-        java.nio.file.Path target = directory.resolve(fileName).normalize();
+        Path directory = path.toAbsolutePath().normalize();
+        Path target = directory.resolve(fileName).normalize();
         if (!target.getParent().equals(directory) || target.equals(directory)
                 || fileName.equals(".") || fileName.equals("..")) {
             throw new IllegalArgumentException("Invalid file name");
         }
-        if (java.nio.file.Files.exists(target)) {
-            throw new java.nio.file.FileAlreadyExistsException(target.toString());
+        if (Files.exists(target)) {
+            throw new FileAlreadyExistsException(target.toString());
         }
 
         try {
@@ -83,14 +87,14 @@ class FileReceiver {
             byte[] actualChecksum = digest.digest();
 
             if (!java.security.MessageDigest.isEqual(expectedChecksum, actualChecksum)) {
-                java.nio.file.Files.deleteIfExists(target);
+                Files.deleteIfExists(target);
                 throw new FileIntegrityException(fileName);
             }
         } catch (NoSuchAlgorithmException exception) {
-            java.nio.file.Files.deleteIfExists(target);
+            Files.deleteIfExists(target);
             throw new IllegalStateException("SHA-256 is unavailable", exception);
         } catch (IOException exception) {
-            java.nio.file.Files.deleteIfExists(target);
+            Files.deleteIfExists(target);
             throw exception;
         }
         return fileName;

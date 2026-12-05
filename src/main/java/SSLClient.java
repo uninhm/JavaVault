@@ -3,8 +3,13 @@ import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.FileInputStream;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import java.security.KeyStore;
 import java.security.GeneralSecurityException;
+
 import java.util.List;
 import java.util.function.IntConsumer;
 
@@ -116,14 +121,14 @@ public class SSLClient implements AutoCloseable {
         if (!file.isFile()) {
             return ErrorCode.FILE_NOT_FOUND;
         }
-        if (java.nio.file.Files.size(file.toPath()) > AppConfig.maxFileSizeBytes()) {
+        if (Files.size(file.toPath()) > AppConfig.maxFileSizeBytes()) {
             return ErrorCode.FILE_TOO_LARGE;
         }
 
-        java.nio.file.Path encrypted = FileEncryption.encrypt(file.toPath(), fileEncryptionKey,
+        Path encrypted = FileEncryption.encrypt(file.toPath(), fileEncryptionKey,
                 value -> progress.accept(value / 2));
         try {
-            long encryptedSize = java.nio.file.Files.size(encrypted);
+            long encryptedSize = Files.size(encrypted);
             if (encryptedSize - FileEncryption.ENVELOPE_OVERHEAD_BYTES > AppConfig.maxFileSizeBytes()) {
                 return ErrorCode.FILE_TOO_LARGE;
             }
@@ -136,7 +141,7 @@ public class SSLClient implements AutoCloseable {
             new FileSender(out).send(encrypted.toFile(), file.getName(),
                     value -> progress.accept(50 + value / 2));
         } finally {
-            java.nio.file.Files.deleteIfExists(encrypted);
+            Files.deleteIfExists(encrypted);
         }
         out.flush();
         return ErrorCode.fromCode(in.readInt());
@@ -160,9 +165,9 @@ public class SSLClient implements AutoCloseable {
 
         ErrorCode reply = ErrorCode.fromCode(in.readInt());
         if (reply == ErrorCode.SUCCESS) {
-            java.nio.file.Path destination = java.nio.file.Path.of(destinationPath);
-            java.nio.file.Files.createDirectories(destination);
-            java.nio.file.Path transferDirectory = java.nio.file.Files.createTempDirectory(destination,
+            Path destination = Path.of(destinationPath);
+            Files.createDirectories(destination);
+            Path transferDirectory = Files.createTempDirectory(destination,
                     ".javatvault-transfer-");
             try {
                 String receivedFileName = new FileReceiver(in).receive(transferDirectory);
@@ -172,12 +177,12 @@ public class SSLClient implements AutoCloseable {
                 FileEncryption.decrypt(transferDirectory.resolve(receivedFileName), destination,
                         receivedFileName, fileEncryptionKey);
             } finally {
-                try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.list(transferDirectory)) {
-                    for (java.nio.file.Path transferredFile : files.toList()) {
-                        java.nio.file.Files.deleteIfExists(transferredFile);
+                try (java.util.stream.Stream<Path> files = Files.list(transferDirectory)) {
+                    for (Path transferredFile : files.toList()) {
+                        Files.deleteIfExists(transferredFile);
                     }
                 }
-                java.nio.file.Files.deleteIfExists(transferDirectory);
+                Files.deleteIfExists(transferDirectory);
             }
         }
         return reply;

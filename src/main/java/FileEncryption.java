@@ -3,12 +3,16 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.FileAlreadyExistsException;
+
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+
 import java.util.Arrays;
 import java.util.function.IntConsumer;
 
@@ -147,7 +151,7 @@ final class FileEncryption {
             throw new IOException("Invalid file name");
         }
         if (Files.exists(target)) {
-            throw new java.nio.file.FileAlreadyExistsException(target.toString());
+            throw new FileAlreadyExistsException(target.toString());
         }
 
         Path plaintext = Files.createTempFile(directory, ".javatvault-", ".tmp");
