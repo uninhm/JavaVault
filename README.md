@@ -29,6 +29,13 @@ bash setup_example_runtime.sh
 mvn compile dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
 ```
 
+In Windows PowerShell, run the script from the project root with:
+
+```powershell
+Invoke-Expression (Get-Content -Raw .\setup_example_runtime.sh)
+mvn compile dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
+```
+
 This creates `runtime/keys/server.p12`, `runtime/keys/server.cer`, and `runtime/keys/client_truststore.p12`. The development TLS and test database passwords are `changeit`.
 
 ### 3. Run the server
