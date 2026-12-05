@@ -28,6 +28,7 @@ public class SSLClient implements AutoCloseable {
     private final DataOutputStream out;
     private final DataInputStream in;
     private SecretKey fileEncryptionKey;
+    private String authenticatedUsername;
 
     /**
      * Opens a TLS connection to the configured JavaVault server.
@@ -84,14 +85,45 @@ public class SSLClient implements AutoCloseable {
         out.flush();
         ErrorCode result = ErrorCode.fromCode(in.readInt());
         fileEncryptionKey = null;
+        authenticatedUsername = null;
         if (result == ErrorCode.SUCCESS) {
+            byte[] wrappedKey = null;
             try {
-                fileEncryptionKey = FileEncryption.deriveKey(username, password);
+                SecretKey passwordKey = FileEncryption.deriveKey(username, password);
+                wrappedKey = getWrappedFileKey();
+                fileEncryptionKey = wrappedKey == null
+                        ? passwordKey
+                        : FileEncryption.unwrapFileKey(wrappedKey, passwordKey);
+                authenticatedUsername = username;
             } catch (GeneralSecurityException exception) {
                 throw new java.io.IOException("Could not derive the file encryption key", exception);
+            } finally {
+                if (wrappedKey != null) {
+                    java.util.Arrays.fill(wrappedKey, (byte) 0);
+                }
             }
         }
         return result;
+    }
+
+    private byte[] getWrappedFileKey() throws java.io.IOException {
+        out.writeInt(OperationCode.GET_WRAPPED_FILE_KEY.getCode());
+        out.flush();
+        ErrorCode response = ErrorCode.fromCode(in.readInt());
+        if (response != ErrorCode.SUCCESS) {
+            throw new java.io.IOException("Could not retrieve the encrypted file key: " + response);
+        }
+
+        int length = in.readInt();
+        if (length == -1) {
+            return null;
+        }
+        if (length != FileEncryption.WRAPPED_KEY_BYTES) {
+            throw new java.io.IOException("Server returned an invalid encrypted file key");
+        }
+        byte[] wrappedKey = new byte[length];
+        in.readFully(wrappedKey);
+        return wrappedKey;
     }
 
     /**
@@ -188,6 +220,40 @@ public class SSLClient implements AutoCloseable {
         return reply;
     }
 
+    /**
+     * Changes the account password while preserving the existing vault file key.
+     *
+     * @param currentPassword current account password
+     * @param newPassword replacement password
+     * @return password-change result
+     * @throws java.io.IOException if the protocol or key wrapping operation fails
+     */
+    public ErrorCode changePassword(String currentPassword, String newPassword) throws java.io.IOException {
+        if (fileEncryptionKey == null || authenticatedUsername == null) {
+            return ErrorCode.NOT_AUTHENTICATED;
+        }
+
+        byte[] wrappedKey = null;
+        try {
+            SecretKey wrappingKey = FileEncryption.deriveKey(authenticatedUsername, newPassword);
+            wrappedKey = FileEncryption.wrapFileKey(fileEncryptionKey, wrappingKey);
+
+            out.writeInt(OperationCode.CHANGE_PASSWORD.getCode());
+            out.writeUTF(currentPassword);
+            out.writeUTF(newPassword);
+            out.writeInt(wrappedKey.length);
+            out.write(wrappedKey);
+            out.flush();
+            return ErrorCode.fromCode(in.readInt());
+        } catch (GeneralSecurityException exception) {
+            throw new java.io.IOException("Could not protect the vault key with the new password", exception);
+        } finally {
+            if (wrappedKey != null) {
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            }
+        }
+    }
+
     /** Deletes a file from the authenticated user's vault. */
     public ErrorCode deleteFile(String fileName) throws java.io.IOException {
         out.writeInt(OperationCode.DELETE_FILE.getCode());
@@ -245,10 +311,13 @@ public class SSLClient implements AutoCloseable {
     /** Closes the connection streams and the underlying TLS socket, if present. */
     @Override
     public void close() throws java.io.IOException {
-        in.close();
-        out.close();
+        fileEncryptionKey = null;
+        authenticatedUsername = null;
         if (socket != null) {
             socket.close();
+        } else {
+            in.close();
+            out.close();
         }
     }
 }

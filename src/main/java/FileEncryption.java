@@ -32,6 +32,7 @@ import javax.crypto.spec.SecretKeySpec;
  */
 final class FileEncryption {
     private static final byte[] MAGIC = "JVAES192".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] KEY_WRAP_MAGIC = "JVKW1".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] SALT_DOMAIN = "JavaVault file key v1:".getBytes(StandardCharsets.UTF_8);
     private static final String KEY_DERIVATION = "PBKDF2WithHmacSHA256";
     private static final int KEY_DERIVATION_ITERATIONS = 600_000;
@@ -39,6 +40,7 @@ final class FileEncryption {
     private static final int NONCE_BYTES = 12;
     private static final int TAG_BITS = 128;
     static final long ENVELOPE_OVERHEAD_BYTES = MAGIC.length + NONCE_BYTES + TAG_BITS / Byte.SIZE;
+    static final int WRAPPED_KEY_BYTES = KEY_WRAP_MAGIC.length + NONCE_BYTES + KEY_BITS / Byte.SIZE + TAG_BITS / Byte.SIZE;
     private static final int BUFFER_SIZE = 8192;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -73,6 +75,72 @@ final class FileEncryption {
             spec.clearPassword();
             Arrays.fill(passwordChars, '\0');
             Arrays.fill(salt, (byte) 0);
+        }
+    }
+
+    /**
+     * Encrypts an existing file key with a password-derived wrapping key.
+     *
+     * @param fileKey persistent AES key used to encrypt vault files
+     * @param wrappingKey key derived from the new account password
+     * @return versioned envelope containing the encrypted file key
+     * @throws GeneralSecurityException if key wrapping fails
+     */
+    static byte[] wrapFileKey(SecretKey fileKey, SecretKey wrappingKey) throws GeneralSecurityException {
+        byte[] nonce = new byte[NONCE_BYTES];
+        byte[] rawFileKey = fileKey.getEncoded();
+        RANDOM.nextBytes(nonce);
+        try {
+            Cipher cipher = cipher(Cipher.ENCRYPT_MODE, wrappingKey, nonce);
+            cipher.updateAAD(KEY_WRAP_MAGIC);
+            byte[] encryptedKey = cipher.doFinal(rawFileKey);
+            byte[] envelope = new byte[WRAPPED_KEY_BYTES];
+            System.arraycopy(KEY_WRAP_MAGIC, 0, envelope, 0, KEY_WRAP_MAGIC.length);
+            System.arraycopy(nonce, 0, envelope, KEY_WRAP_MAGIC.length, nonce.length);
+            System.arraycopy(encryptedKey, 0, envelope, KEY_WRAP_MAGIC.length + nonce.length,
+                    encryptedKey.length);
+            Arrays.fill(encryptedKey, (byte) 0);
+            return envelope;
+        } finally {
+            Arrays.fill(nonce, (byte) 0);
+            Arrays.fill(rawFileKey, (byte) 0);
+        }
+    }
+
+    /**
+     * Decrypts a previously wrapped file key after a successful password login.
+     *
+     * @param envelope encrypted file-key envelope
+     * @param wrappingKey key derived from the account password
+     * @return the original AES file key
+     * @throws GeneralSecurityException if the envelope is invalid or cannot be authenticated
+     */
+    static SecretKey unwrapFileKey(byte[] envelope, SecretKey wrappingKey) throws GeneralSecurityException {
+        if (envelope == null || envelope.length != WRAPPED_KEY_BYTES
+                || !MessageDigest.isEqual(KEY_WRAP_MAGIC,
+                        Arrays.copyOfRange(envelope, 0, KEY_WRAP_MAGIC.length))) {
+            throw new GeneralSecurityException("Invalid wrapped file key");
+        }
+
+        int nonceOffset = KEY_WRAP_MAGIC.length;
+        byte[] nonce = Arrays.copyOfRange(envelope, nonceOffset, nonceOffset + NONCE_BYTES);
+        byte[] encryptedKey = Arrays.copyOfRange(envelope, nonceOffset + NONCE_BYTES, envelope.length);
+        try {
+            Cipher cipher = cipher(Cipher.DECRYPT_MODE, wrappingKey, nonce);
+            cipher.updateAAD(KEY_WRAP_MAGIC);
+            byte[] rawFileKey = cipher.doFinal(encryptedKey);
+            if (rawFileKey.length != KEY_BITS / Byte.SIZE) {
+                Arrays.fill(rawFileKey, (byte) 0);
+                throw new GeneralSecurityException("Invalid wrapped file key length");
+            }
+            try {
+                return new SecretKeySpec(rawFileKey, "AES");
+            } finally {
+                Arrays.fill(rawFileKey, (byte) 0);
+            }
+        } finally {
+            Arrays.fill(nonce, (byte) 0);
+            Arrays.fill(encryptedKey, (byte) 0);
         }
     }
 

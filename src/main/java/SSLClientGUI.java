@@ -3,6 +3,7 @@ import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.awt.GridLayout;
 import java.io.File;
 import java.io.IOException;
 import java.text.DecimalFormat;
@@ -41,9 +42,11 @@ public class SSLClientGUI extends JFrame {
     private final JButton downloadButton = new JButton("Download");
     private final JButton deleteButton = new JButton("Delete");
     private final JButton refreshButton = new JButton("Refresh");
+    private final JButton changePasswordButton = new JButton("Change Password");
+    private final JButton logoutButton = new JButton("Log Out");
     private final DefaultListModel<String> fileListModel = new DefaultListModel<>();
     private final JList<String> fileList = new JList<>(fileListModel);
-    private final JLabel storageUsageLabel = new JLabel("Stockage utilisé : —");
+    private final JLabel storageUsageLabel = new JLabel("Storage used : —");
     private final JTextArea statusArea = new JTextArea(5, 40);
     private final JProgressBar uploadProgressBar = new JProgressBar(0, 100);
 
@@ -92,6 +95,8 @@ public class SSLClientGUI extends JFrame {
         buttonPanel.add(downloadButton);
         buttonPanel.add(deleteButton);
         buttonPanel.add(refreshButton);
+        buttonPanel.add(changePasswordButton);
+        buttonPanel.add(logoutButton);
         filesPanel.add(buttonPanel, BorderLayout.SOUTH);
 
         statusArea.setEditable(false);
@@ -119,6 +124,8 @@ public class SSLClientGUI extends JFrame {
         uploadButton.addActionListener(event -> uploadFile());
         downloadButton.addActionListener(event -> downloadFile());
         deleteButton.addActionListener(event -> deleteFile());
+        changePasswordButton.addActionListener(event -> changePassword());
+        logoutButton.addActionListener(event -> logout());
 
         addWindowListener(new java.awt.event.WindowAdapter() {
             @Override
@@ -141,6 +148,8 @@ public class SSLClientGUI extends JFrame {
         downloadButton.setEnabled(enabled);
         deleteButton.setEnabled(enabled);
         refreshButton.setEnabled(enabled);
+        changePasswordButton.setEnabled(enabled);
+        logoutButton.setEnabled(enabled);
     }
 
     /**
@@ -156,6 +165,7 @@ public class SSLClientGUI extends JFrame {
         }
 
         closeClient();
+        setOperationsEnabled(false);
         setButtonsEnabled(false);
         status("Connecting...");
 
@@ -193,10 +203,24 @@ public class SSLClientGUI extends JFrame {
                     status("Connection failed: " + exceptionMessage(exception));
                 } finally {
                     java.util.Arrays.fill(password, '\0');
-                    setButtonsEnabled(true);
+                    passwordField.setText("");
+                    setButtonsEnabled(client == null);
                 }
             }
         }.execute();
+    }
+
+    /** Closes the authenticated connection and returns the interface to the login state. */
+    private void logout() {
+        closeClient();
+        setOperationsEnabled(false);
+        setButtonsEnabled(true);
+        fileListModel.clear();
+        storageUsageLabel.setText("Storage used : —");
+        passwordField.setText("");
+        uploadProgressBar.setValue(0);
+        uploadProgressBar.setVisible(false);
+        status("Logged out.");
     }
 
     /**
@@ -248,9 +272,9 @@ public class SSLClientGUI extends JFrame {
         double usedGb = usage.usedBytes() / 1_000_000_000.0;
         double remainingGb = usage.remainingBytes() / 1_000_000_000.0;
         double quotaGb = usage.quotaBytes() / 1_000_000_000.0;
-        storageUsageLabel.setText("<html>Stockage utilisé : "
+        storageUsageLabel.setText("<html>Storage used : "
                 + format.format(usedGb) + "GB (" + usage.usedPercent() + "%) / "
-                + format.format(quotaGb) + "GB<br>Stockage restant : "
+                + format.format(quotaGb) + "GB<br>Storage left : "
                 + format.format(remainingGb) + "GB</html>");
     }
 
@@ -304,6 +328,82 @@ public class SSLClientGUI extends JFrame {
                     }
                 } catch (Exception exception) {
                     status("Upload failed: " + exceptionMessage(exception));
+                }
+            }
+        }.execute();
+    }
+
+    /** Changes the current account password after confirming the old password. */
+    private void changePassword() {
+        if (client == null) {
+            return;
+        }
+
+        JPasswordField currentPasswordField = new JPasswordField(18);
+        JPasswordField newPasswordField = new JPasswordField(18);
+        JPasswordField confirmPasswordField = new JPasswordField(18);
+        JPanel fields = new JPanel(new GridLayout(0, 1, 4, 4));
+        fields.add(new JLabel("Current password:"));
+        fields.add(currentPasswordField);
+        fields.add(new JLabel("New password:"));
+        fields.add(newPasswordField);
+        fields.add(new JLabel("Confirm new password:"));
+        fields.add(confirmPasswordField);
+        fields.add(new JLabel(PasswordPolicy.requirementsDescription()));
+
+        int answer = JOptionPane.showConfirmDialog(this, fields, "Change Password",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (answer != JOptionPane.OK_OPTION) {
+            currentPasswordField.setText("");
+            newPasswordField.setText("");
+            confirmPasswordField.setText("");
+            return;
+        }
+
+        char[] currentPassword = currentPasswordField.getPassword();
+        char[] newPassword = newPasswordField.getPassword();
+        char[] confirmedPassword = confirmPasswordField.getPassword();
+        currentPasswordField.setText("");
+        newPasswordField.setText("");
+        confirmPasswordField.setText("");
+
+        if (!java.util.Arrays.equals(newPassword, confirmedPassword)) {
+            java.util.Arrays.fill(currentPassword, '\0');
+            java.util.Arrays.fill(newPassword, '\0');
+            java.util.Arrays.fill(confirmedPassword, '\0');
+            status("The new passwords do not match.");
+            return;
+        }
+        java.util.Arrays.fill(confirmedPassword, '\0');
+
+        setOperationsEnabled(false);
+        status("Changing password...");
+        new SwingWorker<ErrorCode, Void>() {
+            @Override
+            protected ErrorCode doInBackground() throws Exception {
+                return client.changePassword(new String(currentPassword), new String(newPassword));
+            }
+
+            @Override
+            protected void done() {
+                setOperationsEnabled(true);
+                java.util.Arrays.fill(currentPassword, '\0');
+                java.util.Arrays.fill(newPassword, '\0');
+                try {
+                    ErrorCode result = get();
+                    if (result == ErrorCode.SUCCESS) {
+                        status("Password changed. Your existing vault files remain available.");
+                    } else if (result == ErrorCode.AUTHENTICATION_FAILED) {
+                        status("Password change failed: current password is incorrect.");
+                    } else if (result == ErrorCode.ACCOUNT_LOCKED) {
+                        status("Password change failed: account is locked for 5 minutes.");
+                    } else if (result == ErrorCode.WEAK_PASSWORD) {
+                        status("Password change failed: " + PasswordPolicy.requirementsDescription());
+                    } else {
+                        status("Password change failed: " + result);
+                    }
+                } catch (Exception exception) {
+                    status("Password change failed: " + exceptionMessage(exception));
                 }
             }
         }.execute();
