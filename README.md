@@ -84,26 +84,25 @@ $ bash setup_runtime.sh
 
 ## Run the demo
 
-Compile first, then start the server from the project root with Maven so runtime dependencies such as SQLite JDBC are included:
+Compile first and build a runtime classpath:
 
 ```bash
-mvn compile exec:java -Dexec.mainClass=SSLServer
+mvn compile dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
 ```
 
-If you want to run it directly after compilation, include all Maven runtime dependencies in the classpath:
+Start the server:
 
 ```bash
-mvn dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
 java -cp "target/classes:$(cat target/runtime.classpath)" SSLServer
 ```
 
-With the default configuration, the server listens on `localhost:8443`. Set `JAVAVAULT_HOST`, `JAVAVAULT_PORT`, and the TLS variables to change the connection settings.
-
-In another terminal, start the demo client with Maven:
+In another terminal, start the client:
 
 ```bash
-mvn compile exec:java -Dexec.mainClass=SSLClient
+java -cp "target/classes:$(cat target/runtime.classpath)" SSLClient
 ```
+
+With the default configuration, the server listens on `localhost:8443`. Set `JAVAVAULT_HOST`, `JAVAVAULT_PORT`, and the TLS variables to change the connection settings.
 
 The demo client currently authenticates with:
 
