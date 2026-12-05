@@ -19,7 +19,7 @@ class Vault {
     }
     
     public Vault(String username) throws IOException {
-        this(Path.of(SSLServer.VAULTS_DIR).resolve(username));
+        this(Path.of(AppConfig.vaultsDir()).resolve(username));
     }
 
     public Path getPath() {

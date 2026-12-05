@@ -23,7 +23,7 @@ import javax.crypto.spec.PBEKeySpec;
  * passwords are never written to disk.</p>
  */
 class Authenticator {
-    private static final String DEFAULT_DATABASE = SSLServer.DB_FILE_PATH;
+    private static final String DEFAULT_DATABASE = AppConfig.databasePath();
     private static final String ALGORITHM = "PBKDF2WithHmacSHA256";
     private static final int ITERATIONS = 600_000;
     private static final int SALT_BYTES = 16;

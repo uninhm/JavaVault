@@ -13,18 +13,17 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 
 public class SSLClient {
-    static final String TRUSTSTORE_PATH = "runtime/keys/client_truststore.p12";
-    static final String TRUSTSTORE_PASSWORD = "changeit";
-    static final String HOST = "localhost";
-    static final int PORT = 8443;
     static final String TRUSTSTORE_TYPE = "PKCS12";
     static final String TLS_PROTOCOL = "TLSv1.3";
 
     public static void main(String[] args) throws Exception {
+        String truststorePath = AppConfig.truststorePath();
+        String truststorePassword = AppConfig.truststorePassword();
+
         // Load the client truststore
         KeyStore trustStore = KeyStore.getInstance(TRUSTSTORE_TYPE);
-        try (FileInputStream fis = new FileInputStream(TRUSTSTORE_PATH)) {
-            trustStore.load(fis, TRUSTSTORE_PASSWORD.toCharArray());
+        try (FileInputStream fis = new FileInputStream(truststorePath)) {
+            trustStore.load(fis, truststorePassword.toCharArray());
         }
 
         // Initialize TrustManagerFactory
@@ -37,13 +36,13 @@ public class SSLClient {
 
         // Create SSLSocket and connect
         SSLSocketFactory sf = sslContext.getSocketFactory();
-        try (SSLSocket socket = (SSLSocket) sf.createSocket(HOST, PORT)) {
-            
+        try (SSLSocket socket = (SSLSocket) sf.createSocket(AppConfig.host(), AppConfig.port())) {
+
             SSLParameters sslParams = socket.getSSLParameters();
 
             // Enable hostname verification
             sslParams.setEndpointIdentificationAlgorithm("HTTPS");
- 
+
             socket.setSSLParameters(sslParams);
 
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
@@ -61,23 +60,23 @@ public class SSLClient {
             }
         }
     }
-    
+
     public ErrorCode authenticate(String username, String password) {
         throw new UnsupportedOperationException("Not implemented yet");
     }
-    
+
     public ErrorCode sendFile(String filePath) {
         throw new UnsupportedOperationException("Not implemented yet");
     }
-    
+
     public ErrorCode getFile(String fileName, String destinationPath) {
         throw new UnsupportedOperationException("Not implemented yet");
     }
-    
+
     public ErrorCode deleteFile(String fileName) {
         throw new UnsupportedOperationException("Not implemented yet");
     }
-    
+
     public Result<List<String>> listFiles() {
         throw new UnsupportedOperationException("Not implemented yet");
     }

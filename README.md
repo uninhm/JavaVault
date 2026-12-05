@@ -84,19 +84,25 @@ $ bash setup_runtime.sh
 
 ## Run the demo
 
-Compile first, then start the server from the project root:
+Compile first, then start the server from the project root with Maven so runtime dependencies such as SQLite JDBC are included:
 
 ```bash
-mvn compile
-java -cp target/classes SSLServer
+mvn compile exec:java -Dexec.mainClass=SSLServer
 ```
 
-The server listens on `localhost:8443`.
-
-In another terminal, start the demo client:
+If you want to run it directly after compilation, include all Maven runtime dependencies in the classpath:
 
 ```bash
-java -cp target/classes SSLClient
+mvn dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
+java -cp "target/classes:$(cat target/runtime.classpath)" SSLServer
+```
+
+With the default configuration, the server listens on `localhost:8443`. Set `JAVAVAULT_HOST`, `JAVAVAULT_PORT`, and the TLS variables to change the connection settings.
+
+In another terminal, start the demo client with Maven:
+
+```bash
+mvn compile exec:java -Dexec.mainClass=SSLClient
 ```
 
 The demo client currently authenticates with:
@@ -133,29 +139,30 @@ Responses use integer values from `ErrorCode`:
 
 ## Configuration
 
-Runtime values are currently constants in the Java source:
+Runtime settings are read from environment variables. Defaults are provided for local development, but secrets should be overridden outside development.
 
-- Server port: `8443`
-- Server host: `localhost`
+| Variable | Default | Used by |
+|---|---|---|
+| `JAVAVAULT_HOST` | `localhost` | Client |
+| `JAVAVAULT_PORT` | `8443` | Client and server |
+| `JAVAVAULT_KEYSTORE_PATH` | `runtime/keys/server.p12` | Server |
+| `JAVAVAULT_KEYSTORE_PASSWORD` | `changeit` | Server |
+| `JAVAVAULT_TRUSTSTORE_PATH` | `runtime/keys/client_truststore.p12` | Client |
+| `JAVAVAULT_TRUSTSTORE_PASSWORD` | `changeit` | Client |
+| `JAVAVAULT_DATABASE_PATH` | `runtime/users.db` | Authenticator |
+| `JAVAVAULT_VAULTS_DIR` | `runtime/vaults` | Vault |
+
+TLS and store algorithm parameters are implementation constants and are not environment settings:
+
 - TLS protocol: `TLSv1.3`
-- Keystore password: `changeit`
-- Server keystore: `runtime/keys/server.p12`
-- Client truststore: `runtime/keys/client_truststore.p12`
-- Vault root: `runtime/vaults`
-- SQLite database: `runtime/users.db`
+- Server keystore type: `PKCS12`
+- Client truststore type: `PKCS12`
 
-## Implementation status
+Password hashing parameters are implementation constants in `Authenticator.java`:
 
-Implemented:
+- Algorithm: `PBKDF2WithHmacSHA256`
+- Iterations: `600000`
+- Salt size: `16` bytes
+- Hash size: `32` bytes
 
-- TLS server socket and TLS client socket setup
-- TLS 1.3 connection with HTTPS hostname verification
-- Per-thread client handling
-- Basic authentication handshake
-- Vault directory creation and file operations
-- File chunk transfer utilities
-- JUnit coverage for `Vault` and file transfer classes
-
-Not yet implemented:
-
-- Real credential storage and password verification
+Short aliases such as `HOST`, `PORT`, and `KEYSTORE_PASSWORD` are also accepted for compatibility. The `JAVAVAULT_*` variables take precedence.
