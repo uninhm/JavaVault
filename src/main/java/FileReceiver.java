@@ -42,5 +42,7 @@ class FileReceiver {
                 remaining -= packetLength;
             }
         }
+        
+        // TODO : check file integrity
     }
 }
