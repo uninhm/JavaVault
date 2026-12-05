@@ -1,14 +1,14 @@
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Random;
 
 /**
  * Integration-style unit tests for Vault file operations and error cases.
@@ -17,19 +17,16 @@ class VaultTest {
     /** Vault instance created for each test in an isolated temporary directory. */
     Vault vault;
 
+    /** JUnit-managed directory used to isolate vault test files. */
+    @TempDir
+    Path tempDirectory;
+
     /**
-     * Creates a new random temporary vault before every test method.
-     *
-     * @throws IOException if the temporary vault directory cannot be created
+     * Creates a new vault in the temporary directory before every test method.
      */
     @BeforeEach
     void setUp() throws IOException {
-        Random rnd = new Random();
-
-        vault = new Vault(
-                Path.of(System.getProperty("java.io.tmpdir"))
-                        .resolve("vault_test_" + rnd.nextInt())
-        );
+        vault = new Vault(tempDirectory.resolve("vault"));
     }
 
     /**
