@@ -32,6 +32,7 @@ class FileSender {
                 this.out.write(packet);
                 System.out.println("Sent packet " + (i/1024 + 1) + "/" + (fileSize/1024 + 1));
             }
+            inputStream.close();
             // TODO : Implement checksum verification
             // this.out.write(file.checksum().getBytes());
         } catch(IOException e){
