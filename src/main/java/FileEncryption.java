@@ -10,6 +10,7 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.function.IntConsumer;
 
 import javax.crypto.Cipher;
 import javax.crypto.CipherOutputStream;
@@ -33,6 +34,7 @@ final class FileEncryption {
     private static final int KEY_BITS = 192;
     private static final int NONCE_BYTES = 12;
     private static final int TAG_BITS = 128;
+    static final long ENVELOPE_OVERHEAD_BYTES = MAGIC.length + NONCE_BYTES + TAG_BITS / Byte.SIZE;
     private static final int BUFFER_SIZE = 8192;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -79,7 +81,21 @@ final class FileEncryption {
      * @throws IOException if the source cannot be read or encryption fails
      */
     static Path encrypt(Path source, SecretKey key) throws IOException {
+        return encrypt(source, key, progress -> { });
+    }
+
+    /**
+     * Encrypts a file and reports the percentage of plaintext processed.
+     *
+     * @param source plaintext file to encrypt
+     * @param key AES key used for encryption
+     * @param progress callback receiving values from 0 to 100
+     * @return path to the temporary encrypted file; the caller must delete it
+     * @throws IOException if the source cannot be read or encryption fails
+     */
+    static Path encrypt(Path source, SecretKey key, IntConsumer progress) throws IOException {
         Path encrypted = Files.createTempFile("javatvault-encrypted-", ".tmp");
+        long sourceSize = Files.size(source);
         byte[] nonce = new byte[NONCE_BYTES];
         RANDOM.nextBytes(nonce);
         try {
@@ -90,7 +106,15 @@ final class FileEncryption {
                 raw.write(nonce);
                 try (CipherOutputStream encryptedOutput = new CipherOutputStream(raw, cipher);
                      InputStream input = new BufferedInputStream(Files.newInputStream(source))) {
-                    input.transferTo(encryptedOutput);
+                    byte[] buffer = new byte[BUFFER_SIZE];
+                    long processed = 0;
+                    int count;
+                    progress.accept(0);
+                    while ((count = input.read(buffer)) != -1) {
+                        encryptedOutput.write(buffer, 0, count);
+                        processed += count;
+                        progress.accept(sourceSize == 0 ? 100 : (int) (processed * 100 / sourceSize));
+                    }
                 }
             }
             return encrypted;

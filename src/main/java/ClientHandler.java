@@ -95,8 +95,11 @@ public class ClientHandler implements Runnable {
         }
 
         try {
-            new FileReceiver(in).receive(vault.getPath());
+            long maxEncryptedSize = AppConfig.maxFileSizeBytes() + FileEncryption.ENVELOPE_OVERHEAD_BYTES;
+            new FileReceiver(in, maxEncryptedSize).receive(vault.getPath());
             out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (FileTooLargeException e) {
+            out.writeInt(ErrorCode.FILE_TOO_LARGE.getCode());
         } catch (java.nio.file.FileAlreadyExistsException e) {
             out.writeInt(ErrorCode.FILE_ALREADY_EXISTS.getCode());
         } catch (IllegalArgumentException e) {

@@ -7,10 +7,25 @@ import java.security.NoSuchAlgorithmException;
 
 class FileReceiver {
     private final DataInputStream in;
+    private final long maximumFileSize;
 
     /** Creates a receiver that reads file packets from the given input stream. */
     public FileReceiver(DataInputStream in) {
+        this(in, Long.MAX_VALUE);
+    }
+
+    /**
+     * Creates a receiver with a maximum accepted file size.
+     *
+     * @param in input stream containing file packets
+     * @param maximumFileSize maximum packet payload size in bytes
+     */
+    public FileReceiver(DataInputStream in, long maximumFileSize) {
         this.in = in;
+        if (maximumFileSize < 0) {
+            throw new IllegalArgumentException("Maximum file size must not be negative");
+        }
+        this.maximumFileSize = maximumFileSize;
     }
 
     /**
@@ -23,7 +38,7 @@ class FileReceiver {
      */
     public String receive(Path path) throws IOException {
         int nameLength = this.in.readInt();
-        int fileLength = this.in.readInt();
+        long fileLength = this.in.readLong();
 
         if (nameLength <= 0 || nameLength > 255 || fileLength < 0) {
             throw new IOException("Invalid file packet header");
@@ -32,6 +47,12 @@ class FileReceiver {
         byte[] nameBytes = new byte[nameLength];
         this.in.readFully(nameBytes);
         String fileName = new String(nameBytes, java.nio.charset.StandardCharsets.UTF_8);
+
+        if (fileLength > maximumFileSize) {
+            this.in.skipNBytes(fileLength);
+            this.in.skipNBytes(32);
+            throw new FileTooLargeException(maximumFileSize);
+        }
 
         java.nio.file.Path directory = path.toAbsolutePath().normalize();
         java.nio.file.Path target = directory.resolve(fileName).normalize();
@@ -47,9 +68,9 @@ class FileReceiver {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (FileOutputStream outputStream = new FileOutputStream(target.toFile(), false)) {
                 byte[] packet = new byte[1024];
-                int remaining = fileLength;
+                long remaining = fileLength;
                 while (remaining > 0) {
-                    int packetLength = Math.min(packet.length, remaining);
+                    int packetLength = (int) Math.min(packet.length, remaining);
                     this.in.readFully(packet, 0, packetLength);
                     digest.update(packet, 0, packetLength);
                     outputStream.write(packet, 0, packetLength);

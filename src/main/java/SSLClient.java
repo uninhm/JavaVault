@@ -6,6 +6,7 @@ import java.io.FileInputStream;
 import java.security.KeyStore;
 import java.security.GeneralSecurityException;
 import java.util.List;
+import java.util.function.IntConsumer;
 
 import javax.crypto.SecretKey;
 import javax.net.ssl.SSLContext;
@@ -96,6 +97,18 @@ public class SSLClient implements AutoCloseable {
      * @throws java.io.IOException if encryption or network transfer fails
      */
     public ErrorCode sendFile(String filePath) throws java.io.IOException {
+        return sendFile(filePath, progress -> { });
+    }
+
+    /**
+     * Encrypts and uploads a file while reporting overall operation progress.
+     *
+     * @param filePath path to the local plaintext file
+     * @param progress callback receiving values from 0 to 100
+     * @return upload result
+     * @throws java.io.IOException if encryption or network transfer fails
+     */
+    public ErrorCode sendFile(String filePath, IntConsumer progress) throws java.io.IOException {
         if (fileEncryptionKey == null) {
             return ErrorCode.NOT_AUTHENTICATED;
         }
@@ -103,16 +116,25 @@ public class SSLClient implements AutoCloseable {
         if (!file.isFile()) {
             return ErrorCode.FILE_NOT_FOUND;
         }
+        if (java.nio.file.Files.size(file.toPath()) > AppConfig.maxFileSizeBytes()) {
+            return ErrorCode.FILE_TOO_LARGE;
+        }
 
-        java.nio.file.Path encrypted = FileEncryption.encrypt(file.toPath(), fileEncryptionKey);
+        java.nio.file.Path encrypted = FileEncryption.encrypt(file.toPath(), fileEncryptionKey,
+                value -> progress.accept(value / 2));
         try {
-            if (java.nio.file.Files.size(encrypted) > Integer.MAX_VALUE
-                    || file.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 255) {
+            long encryptedSize = java.nio.file.Files.size(encrypted);
+            if (encryptedSize - FileEncryption.ENVELOPE_OVERHEAD_BYTES > AppConfig.maxFileSizeBytes()) {
+                return ErrorCode.FILE_TOO_LARGE;
+            }
+            if (file.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 255) {
                 throw new java.io.IOException("File exceeds transfer format limits");
             }
             out.writeInt(OperationCode.SEND_FILE.getCode());
             out.flush();
-            new FileSender(out).send(encrypted.toFile(), file.getName());
+            progress.accept(50);
+            new FileSender(out).send(encrypted.toFile(), file.getName(),
+                    value -> progress.accept(50 + value / 2));
         } finally {
             java.nio.file.Files.deleteIfExists(encrypted);
         }

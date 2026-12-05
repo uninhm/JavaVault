@@ -153,7 +153,10 @@ Responses use integer values from `ErrorCode`:
 | Weak password | 7 |
 | Username already exists | 8 |
 | Invalid username | 9 |
+| File too large | 10 |
 | Unknown error | 999 |
+
+File packets encode their payload length as a 64-bit integer so files larger than 2 GiB can be represented.
 
 ### File encryption
 
@@ -175,6 +178,9 @@ Runtime settings are read from environment variables. Defaults are provided for 
 | `JAVAVAULT_TRUSTSTORE_PASSWORD` | `changeit` | Client |
 | `JAVAVAULT_DATABASE_PATH` | `runtime/users.db` | Authenticator |
 | `JAVAVAULT_VAULTS_DIR` | `runtime/vaults` | Vault |
+| `JAVAVAULT_MAX_FILE_SIZE_BYTES` | `2000000000` (2 GB) | Client and server upload limit |
+
+`MAX_FILE_SIZE_BYTES` is also accepted as an alias. Uploads larger than the configured maximum are rejected by the client before transfer and independently by the server while receiving files.
 
 TLS and store algorithm parameters are implementation constants and are not environment settings:
 

@@ -37,7 +37,7 @@ class FileSenderTest {
 
         // Verify the declared name and file lengths.
         assertEquals(sourceFile.getName().length(), input.readInt());
-        assertEquals(expectedContent.length, input.readInt());
+        assertEquals(expectedContent.length, input.readLong());
 
         // Verify that the sender transmits the correct file name.
         byte[] nameBytes = input.readNBytes(sourceFile.getName().length());

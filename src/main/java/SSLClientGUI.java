@@ -16,6 +16,7 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
 import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
@@ -40,6 +41,7 @@ public class SSLClientGUI extends JFrame {
     private final DefaultListModel<String> fileListModel = new DefaultListModel<>();
     private final JList<String> fileList = new JList<>(fileListModel);
     private final JTextArea statusArea = new JTextArea(5, 40);
+    private final JProgressBar uploadProgressBar = new JProgressBar(0, 100);
 
     private SSLClient client;
 
@@ -90,9 +92,12 @@ public class SSLClientGUI extends JFrame {
         statusArea.setEditable(false);
         statusArea.setLineWrap(true);
         statusArea.setWrapStyleWord(true);
+        uploadProgressBar.setStringPainted(true);
+        uploadProgressBar.setVisible(false);
         JPanel statusPanel = new JPanel(new BorderLayout());
         statusPanel.setBorder(BorderFactory.createTitledBorder("Status"));
         statusPanel.add(new JScrollPane(statusArea), BorderLayout.CENTER);
+        statusPanel.add(uploadProgressBar, BorderLayout.SOUTH);
 
         JPanel mainPanel = new JPanel(new BorderLayout(8, 8));
         mainPanel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
@@ -236,17 +241,27 @@ public class SSLClientGUI extends JFrame {
 
         File file = chooser.getSelectedFile();
         setOperationsEnabled(false);
+        uploadProgressBar.setValue(0);
+        uploadProgressBar.setVisible(true);
         status("Uploading " + file.getName() + "...");
 
-        new SwingWorker<ErrorCode, Void>() {
+        new SwingWorker<ErrorCode, Integer>() {
             @Override
             protected ErrorCode doInBackground() throws Exception {
-                return client.sendFile(file.getAbsolutePath());
+                return client.sendFile(file.getAbsolutePath(), this::publish);
+            }
+
+            @Override
+            protected void process(List<Integer> progressUpdates) {
+                if (!progressUpdates.isEmpty()) {
+                    uploadProgressBar.setValue(progressUpdates.get(progressUpdates.size() - 1));
+                }
             }
 
             @Override
             protected void done() {
                 setOperationsEnabled(true);
+                uploadProgressBar.setVisible(false);
                 try {
                     ErrorCode result = get();
                     status(result == ErrorCode.SUCCESS

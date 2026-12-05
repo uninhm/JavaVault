@@ -1,5 +1,8 @@
 /** Environment-backed runtime configuration for JavaVault. */
 final class AppConfig {
+    private static final long DEFAULT_MAX_FILE_SIZE_BYTES = 2_000_000_000L;
+    private static final long MAX_FILE_SIZE_LIMIT = Long.MAX_VALUE - FileEncryption.ENVELOPE_OVERHEAD_BYTES;
+
     private AppConfig() {
     }
 
@@ -33,6 +36,28 @@ final class AppConfig {
 
     static String vaultsDir() {
         return string("JAVAVAULT_VAULTS_DIR", "VAULTS_DIR", "runtime/vaults");
+    }
+
+    /** Returns the configured maximum plaintext upload size, defaulting to 2 GB. */
+    static long maxFileSizeBytes() {
+        return parseMaxFileSizeBytes(string(
+                "JAVAVAULT_MAX_FILE_SIZE_BYTES", "MAX_FILE_SIZE_BYTES", null));
+    }
+
+    static long parseMaxFileSizeBytes(String value) {
+        if (value == null || value.isBlank()) {
+            return DEFAULT_MAX_FILE_SIZE_BYTES;
+        }
+        try {
+            long maxFileSize = Long.parseLong(value.trim());
+            if (maxFileSize <= 0 || maxFileSize > MAX_FILE_SIZE_LIMIT) {
+                throw new IllegalArgumentException(
+                        "File size limit must be positive and leave room for encryption overhead");
+            }
+            return maxFileSize;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid long setting JAVAVAULT_MAX_FILE_SIZE_BYTES: " + value, e);
+        }
     }
 
     private static String string(String primary, String alias, String defaultValue) {

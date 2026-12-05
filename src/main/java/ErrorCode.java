@@ -9,6 +9,7 @@ public enum ErrorCode {
     WEAK_PASSWORD(7),
     USERNAME_EXISTS(8),
     INVALID_USERNAME(9),
+    FILE_TOO_LARGE(10),
     UNKNOWN_ERROR(999);
 
     private final int code;

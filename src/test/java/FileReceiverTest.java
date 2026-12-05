@@ -1,6 +1,8 @@
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -105,6 +107,24 @@ class FileReceiverTest {
         assertFalse(Files.exists(tempDirectory.resolve("corrupt.txt")));
     }
 
+    @Test
+    void rejectsOversizedFileAndConsumesItsPacket() throws Exception {
+        DataInputStream packet = createPacket("large.bin", new byte[10]);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        bytes.write(packet.readAllBytes());
+        try (DataOutputStream output = new DataOutputStream(bytes)) {
+            output.writeInt(0x12345678);
+        }
+
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+        FileTooLargeException exception = assertThrows(FileTooLargeException.class,
+                () -> new FileReceiver(input, 5).receive(tempDirectory));
+
+        assertTrue(exception.getMessage().contains("5 bytes"));
+        assertEquals(0x12345678, input.readInt());
+        assertFalse(Files.exists(tempDirectory.resolve("large.bin")));
+    }
+
     /**
      * Builds an in-memory stream using the same wire format as FileSender:
      * file-name length, file length, file name, and file contents.
@@ -122,7 +142,7 @@ class FileReceiverTest {
         try (DataOutputStream output = new DataOutputStream(bytes)) {
             byte[] nameBytes = fileName.getBytes();
             output.writeInt(nameBytes.length);
-            output.writeInt(content.length);
+            output.writeLong(content.length);
             output.write(nameBytes);
 
             // Write exactly the file bytes, matching FileSender behavior.
