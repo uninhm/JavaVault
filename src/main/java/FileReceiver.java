@@ -21,7 +21,7 @@ class FileReceiver {
             this.in.readFully(nameBytes, 0, nameLength);
             String fileName = new String(nameBytes);
 
-            FileOutputStream outputStream = new FileOutputStream(path + "\\" + fileName, true);
+            FileOutputStream outputStream = new FileOutputStream(path.resolve(fileName).toFile(), true);
             for (int i=0;i+1024<fileLength; i+= 1024){
                 byte[] filePacket = new byte[1024];
                 this.in.readFully(filePacket, 0, 1024);
@@ -53,7 +53,7 @@ class FileReceiver {
 
         DataInputStream in = new DataInputStream(client.getInputStream());
         FileReceiver receiver = new FileReceiver(in);
-        receiver.receive(Path.of("src\\test\\testReceive"));
+        receiver.receive(Path.of("src", "test", "resources", "testReceive"));
     }
 }
 
