@@ -1,4 +1,7 @@
 import java.nio.file.Path;
+import java.time.Clock;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -22,6 +25,9 @@ import javax.crypto.spec.PBEKeySpec;
  * passwords are never written to disk.</p>
  */
 class Authenticator {
+    private static final int MAX_FAILED_LOGIN_ATTEMPTS = 5;
+    private static final long LOCKOUT_DURATION_MILLIS = 5 * 60 * 1000L;
+    private static final ConcurrentMap<String, Object> AUTHENTICATION_LOCKS = new ConcurrentHashMap<>();
     private static final String DEFAULT_DATABASE = AppConfig.databasePath();
     private static final String ALGORITHM = "PBKDF2WithHmacSHA256";
     private static final int ITERATIONS = 600_000;
@@ -29,6 +35,8 @@ class Authenticator {
     private static final int HASH_BYTES = 32;
 
     private final String databaseUrl;
+    private final Object authenticationLock;
+    private final Clock clock;
     private final SecureRandom secureRandom = new SecureRandom();
 
     /** Creates an authenticator using the server's default SQLite database. */
@@ -51,11 +59,21 @@ class Authenticator {
      * @param databasePath path to the SQLite database
      */
     public Authenticator(String databasePath) {
+        this(databasePath, Clock.systemUTC());
+    }
+
+    Authenticator(Path databasePath, Clock clock) {
+        this(databasePath.toString(), clock);
+    }
+
+    private Authenticator(String databasePath, Clock clock) {
         if (databasePath == null || databasePath.isBlank()) {
             throw new IllegalArgumentException("Database path must not be blank");
         }
 
         this.databaseUrl = "jdbc:sqlite:" + databasePath;
+        this.authenticationLock = AUTHENTICATION_LOCKS.computeIfAbsent(databaseUrl, ignored -> new Object());
+        this.clock = clock;
         initializeDatabase();
     }
 
@@ -130,47 +148,107 @@ class Authenticator {
         validatePassword(password);
 
         String passwordHash = hashPassword(password);
-        try (Connection connection = openConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "UPDATE users SET password_hash = ? WHERE username = ?")) {
-            statement.setString(1, passwordHash);
-            statement.setString(2, username);
+        synchronized (authenticationLock) {
+            try (Connection connection = openConnection();
+                 PreparedStatement statement = connection.prepareStatement(
+                         "UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = 0 "
+                                 + "WHERE username = ?")) {
+                statement.setString(1, passwordHash);
+                statement.setString(2, username);
 
-            if (statement.executeUpdate() == 0) {
-                throw new IllegalArgumentException("User does not exist: " + username);
+                if (statement.executeUpdate() == 0) {
+                    throw new IllegalArgumentException("User does not exist: " + username);
+                }
+            } catch (SQLException e) {
+                throw databaseException("Could not update password for '" + username + "'", e);
             }
-        } catch (SQLException e) {
-            throw databaseException("Could not update password for '" + username + "'", e);
         }
     }
 
     /**
-     * Checks a username and plaintext password against the stored credential.
+     * Checks a username and password while applying the account lockout policy.
      *
      * @param username the account name
      * @param password the plaintext password
      * @return {@code true} when the credentials match
      */
     public boolean checkPassword(String username, String password) {
+        return authenticateUser(username, password) == AuthenticationResult.AUTHENTICATED;
+    }
+
+    /**
+     * Verifies credentials and applies the consecutive-failure account lockout.
+     *
+     * @param username account name
+     * @param password submitted password
+     * @return the authentication outcome
+     */
+    public AuthenticationResult authenticateUser(String username, String password) {
         if (username == null || password == null) {
-            return false;
+            return AuthenticationResult.INVALID_CREDENTIALS;
         }
 
-        try (Connection connection = openConnection();
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT password_hash FROM users WHERE username = ?")) {
-            statement.setString(1, username);
+        synchronized (authenticationLock) {
+            long now = clock.millis();
+            try (Connection connection = openConnection();
+                 PreparedStatement statement = connection.prepareStatement(
+                         "SELECT password_hash, failed_login_attempts, locked_until "
+                                 + "FROM users WHERE username = ?")) {
+                statement.setString(1, username);
 
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    return false;
+                try (ResultSet result = statement.executeQuery()) {
+                    if (!result.next()) {
+                        return AuthenticationResult.INVALID_CREDENTIALS;
+                    }
+
+                    String storedHash = result.getString("password_hash");
+                    int failedAttempts = result.getInt("failed_login_attempts");
+                    long lockedUntil = result.getLong("locked_until");
+                    if (lockedUntil > now) {
+                        return AuthenticationResult.ACCOUNT_LOCKED;
+                    }
+
+                    if (lockedUntil != 0) {
+                        resetLoginFailures(connection, username);
+                        failedAttempts = 0;
+                    }
+
+                    if (storedHash != null && verifyPassword(password, storedHash)) {
+                        resetLoginFailures(connection, username);
+                        return AuthenticationResult.AUTHENTICATED;
+                    }
+
+                    failedAttempts++;
+                    long newLockedUntil = failedAttempts >= MAX_FAILED_LOGIN_ATTEMPTS
+                            ? now + LOCKOUT_DURATION_MILLIS
+                            : 0;
+                    updateLoginFailures(connection, username, failedAttempts, newLockedUntil);
+                    return newLockedUntil == 0
+                            ? AuthenticationResult.INVALID_CREDENTIALS
+                            : AuthenticationResult.ACCOUNT_LOCKED;
                 }
-
-                String storedHash = result.getString("password_hash");
-                return storedHash != null && verifyPassword(password, storedHash);
+            } catch (SQLException e) {
+                throw databaseException("Could not verify credentials", e);
             }
-        } catch (SQLException e) {
-            throw databaseException("Could not verify credentials", e);
+        }
+    }
+
+    private void resetLoginFailures(Connection connection, String username) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE users SET failed_login_attempts = 0, locked_until = 0 WHERE username = ?")) {
+            statement.setString(1, username);
+            statement.executeUpdate();
+        }
+    }
+
+    private void updateLoginFailures(Connection connection, String username, int attempts, long lockedUntil)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE username = ?")) {
+            statement.setInt(1, attempts);
+            statement.setLong(2, lockedUntil);
+            statement.setString(3, username);
+            statement.executeUpdate();
         }
     }
 
@@ -201,10 +279,35 @@ class Authenticator {
             statement.executeUpdate(
                     "CREATE TABLE IF NOT EXISTS users ("
                             + "username TEXT PRIMARY KEY, "
-                            + "password_hash TEXT"
+                            + "password_hash TEXT, "
+                            + "failed_login_attempts INTEGER NOT NULL DEFAULT 0, "
+                            + "locked_until INTEGER NOT NULL DEFAULT 0"
                             + ")");
+            addColumnIfMissing(connection, "failed_login_attempts",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(connection, "locked_until",
+                    "INTEGER NOT NULL DEFAULT 0");
         } catch (SQLException e) {
             throw databaseException("Could not initialize the user database", e);
+        }
+    }
+
+    private void addColumnIfMissing(Connection connection, String column, String definition)
+            throws SQLException {
+        boolean found = false;
+        try (Statement statement = connection.createStatement();
+             ResultSet columns = statement.executeQuery("PRAGMA table_info(users)")) {
+            while (columns.next()) {
+                if (column.equals(columns.getString("name"))) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate("ALTER TABLE users ADD COLUMN " + column + " " + definition);
+            }
         }
     }
 

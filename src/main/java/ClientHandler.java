@@ -70,7 +70,13 @@ public class ClientHandler implements Runnable {
         
         Authenticator authenticator = new Authenticator();
         
-        if (!authenticator.checkPassword(username, password)) {
+        AuthenticationResult authentication = authenticator.authenticateUser(username, password);
+        if (authentication == AuthenticationResult.ACCOUNT_LOCKED) {
+            out.writeInt(ErrorCode.ACCOUNT_LOCKED.getCode());
+            out.flush();
+            return;
+        }
+        if (authentication != AuthenticationResult.AUTHENTICATED) {
             out.writeInt(ErrorCode.AUTHENTICATION_FAILED.getCode());
             out.flush();
             return;

@@ -1,3 +1,4 @@
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -8,6 +9,10 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +76,20 @@ class AuthenticatorTest {
                 () -> authenticator.setPassword("unknown", "StrongUnknown!789"));
     }
 
+    @Test
+    void migratesExistingUserDatabaseToAddLockoutFields() throws Exception {
+        Path legacyDatabase = tempDirectory.resolve("legacy-users.db");
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + legacyDatabase);
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE users (username TEXT PRIMARY KEY, password_hash TEXT)");
+        }
+
+        Authenticator migratedAuthenticator = new Authenticator(legacyDatabase);
+        migratedAuthenticator.createUser("legacy-user", "StrongLegacy!123");
+        assertTrue(migratedAuthenticator.checkPassword("legacy-user", "StrongLegacy!123"));
+        assertFalse(migratedAuthenticator.checkPassword("legacy-user", "wrong-password"));
+    }
+
     /** Confirms that plaintext passwords are not stored in SQLite. */
     @Test
     void storesOnlyHashedPassword() throws Exception {
@@ -88,5 +107,67 @@ class AuthenticatorTest {
         }
 
         assertTrue(Files.exists(databasePath));
+    }
+
+    @Test
+    void locksAccountAfterFiveConsecutiveFailuresAndUnlocksAfterFiveMinutes() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        Authenticator timedAuthenticator = new Authenticator(databasePath, clock);
+        timedAuthenticator.createUser("locked-user", "StrongPassword!123");
+
+        for (int attempt = 0; attempt < 4; attempt++) {
+            assertEquals(AuthenticationResult.INVALID_CREDENTIALS,
+                    timedAuthenticator.authenticateUser("locked-user", "wrong-password"));
+        }
+        assertEquals(AuthenticationResult.ACCOUNT_LOCKED,
+                timedAuthenticator.authenticateUser("locked-user", "wrong-password"));
+        Authenticator restartedAuthenticator = new Authenticator(databasePath, clock);
+        assertEquals(AuthenticationResult.ACCOUNT_LOCKED,
+                restartedAuthenticator.authenticateUser("locked-user", "StrongPassword!123"));
+
+        clock.advanceSeconds(5 * 60);
+        assertEquals(AuthenticationResult.AUTHENTICATED,
+                restartedAuthenticator.authenticateUser("locked-user", "StrongPassword!123"));
+        assertEquals(AuthenticationResult.INVALID_CREDENTIALS,
+                timedAuthenticator.authenticateUser("locked-user", "wrong-password"));
+        assertEquals(AuthenticationResult.AUTHENTICATED,
+                timedAuthenticator.authenticateUser("locked-user", "StrongPassword!123"));
+
+        for (int attempt = 0; attempt < 4; attempt++) {
+            assertEquals(AuthenticationResult.INVALID_CREDENTIALS,
+                    timedAuthenticator.authenticateUser("locked-user", "wrong-password"));
+        }
+        assertEquals(AuthenticationResult.ACCOUNT_LOCKED,
+                timedAuthenticator.authenticateUser("locked-user", "wrong-password"));
+        timedAuthenticator.setPassword("locked-user", "UpdatedPassword!456");
+        assertEquals(AuthenticationResult.AUTHENTICATED,
+                timedAuthenticator.authenticateUser("locked-user", "UpdatedPassword!456"));
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant currentInstant;
+
+        private MutableClock(Instant currentInstant) {
+            this.currentInstant = currentInstant;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return currentInstant;
+        }
+
+        private void advanceSeconds(long seconds) {
+            currentInstant = currentInstant.plusSeconds(seconds);
+        }
     }
 }

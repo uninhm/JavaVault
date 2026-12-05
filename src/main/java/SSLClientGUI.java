@@ -179,7 +179,9 @@ public class SSLClientGUI extends JFrame {
                         refreshFiles();
                     } else {
                         newClient.close();
-                        status("Authentication failed: " + result);
+                        status(result == ErrorCode.ACCOUNT_LOCKED
+                                ? "Account locked after 5 failed attempts. Try again in 5 minutes."
+                                : "Authentication failed: " + result);
                     }
                 } catch (Exception exception) {
                     if (newClient != null) {

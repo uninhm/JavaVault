@@ -84,6 +84,7 @@ The server listens with a TLS 1.3 socket and handles authentication and vault op
 - PKCS12 server keystore and client truststore
 - Endpoint hostname verification
 - Per-user vault directories
+- Account lockout for five consecutive failed password attempts (5-minute lockout)
 - Client-side AES-192-GCM encryption before upload and authenticated decryption after download
 - Add, read, delete, and list file operations in the `Vault` API
 - Chunked file sender and receiver utilities
@@ -163,6 +164,7 @@ Responses use integer values from `ErrorCode`:
 | Invalid username | 9 |
 | File too large | 10 |
 | Storage quota exceeded | 11 |
+| Account locked | 12 |
 | Unknown error | 999 |
 
 File packets encode their payload length as a 64-bit integer so files larger than 2 GiB can be represented.
