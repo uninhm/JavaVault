@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 
 import org.junit.jupiter.api.Test;
 
@@ -18,7 +19,7 @@ class FileSenderTest {
      * expected wire format: name length, file length, file name, then content.
      */
     @Test
-    void testSend() throws IOException {
+    void testSend() throws Exception {
         // Load a known source file and its exact contents for comparison.
         Path sourcePath = Path.of("src", "test", "resources", "test.txt");
         byte[] expectedContent = Files.readAllBytes(sourcePath);
@@ -45,5 +46,11 @@ class FileSenderTest {
         // Verify that all file bytes are transmitted unchanged.
         byte[] receivedContent = input.readNBytes(expectedContent.length);
         assertArrayEquals(expectedContent, receivedContent);
+
+        // Verify that SHA-256 is appended after the file content.
+        byte[] transmittedChecksum = input.readNBytes(32);
+        byte[] expectedChecksum = MessageDigest.getInstance("SHA-256")
+                .digest(expectedContent);
+        assertArrayEquals(expectedChecksum, transmittedChecksum);
     }
 }

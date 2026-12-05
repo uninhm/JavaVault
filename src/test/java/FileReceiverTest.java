@@ -1,4 +1,6 @@
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -6,6 +8,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -83,6 +86,26 @@ class FileReceiverTest {
     }
 
     /**
+     * Verifies that a mismatched checksum throws an integrity exception.
+     */
+    @Test
+    void testReceiveCorruptChecksum() throws Exception {
+        byte[] content = "tampered content".getBytes();
+        DataInputStream packet = createPacket("corrupt.txt", content);
+
+        // Replace the final checksum byte with an incorrect value.
+        byte[] corruptPacket = packet.readAllBytes();
+        corruptPacket[corruptPacket.length - 1] ^= (byte) 0xff;
+
+        DataInputStream corrupt = new DataInputStream(
+                new ByteArrayInputStream(corruptPacket));
+
+        assertThrows(FileIntegrityException.class,
+                () -> new FileReceiver(corrupt).receive(tempDirectory));
+        assertFalse(Files.exists(tempDirectory.resolve("corrupt.txt")));
+    }
+
+    /**
      * Builds an in-memory stream using the same wire format as FileSender:
      * file-name length, file length, file name, and file contents.
      *
@@ -102,17 +125,18 @@ class FileReceiverTest {
             output.writeInt(content.length);
             output.write(nameBytes);
 
-            // Pad writes to 1024-byte packets to mirror sender behavior.
+            // Write exactly the file bytes, matching FileSender behavior.
             int remaining = content.length;
             for (int offset = 0; offset < content.length; offset += 1024) {
                 int packetLength = Math.min(1024, remaining);
                 output.write(content, offset, packetLength);
                 remaining -= packetLength;
+            }
 
-                // Pad the last packet only as the sender does.
-                if (packetLength < 1024) {
-                    output.write(new byte[1024 - packetLength]);
-                }
+            try {
+                output.write(MessageDigest.getInstance("SHA-256").digest(content));
+            } catch (java.security.NoSuchAlgorithmException exception) {
+                throw new IOException("SHA-256 is unavailable", exception);
             }
         }
 
