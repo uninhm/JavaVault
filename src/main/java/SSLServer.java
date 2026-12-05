@@ -4,10 +4,10 @@ import java.security.KeyStore;
 
 public class SSLServer {
     static final int PORT = 8443;
-    static final String KEYSTORE_PATH = "keys/server.p12";
+    static final String KEYSTORE_PATH = "runtime/keys/server.p12";
     static final String KEYSTORE_PASSWORD = "changeit";
-    static final String DB_FILE_PATH = "users.db";
-    static final String VAULTS_DIR = "vaults";
+    static final String DB_FILE_PATH = "runtime/users.db";
+    static final String VAULTS_DIR = "runtime/vaults";
     static final String KEYSTORE_TYPE = "PKCS12";
     static final String TLS_PROTOCOL = "TLSv1.3";
 

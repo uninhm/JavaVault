@@ -1,3 +1,7 @@
+mkdir runtime/
+mkdir runtime/keys
+mkdir runtime/vaults
+
 # 1. Generate the server's private key and self-signed certificate in a PKCS12 keystore
 keytool -genkeypair -alias serverkey -keyalg RSA -keysize 2048 \
   -storetype PKCS12 -keystore server.p12 -validity 365 \

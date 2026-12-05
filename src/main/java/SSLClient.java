@@ -13,7 +13,7 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 
 public class SSLClient {
-    static final String TRUSTSTORE_PATH = "keys/client_truststore.p12";
+    static final String TRUSTSTORE_PATH = "runtime/keys/client_truststore.p12";
     static final String TRUSTSTORE_PASSWORD = "changeit";
     static final String HOST = "localhost";
     static final int PORT = 8443;

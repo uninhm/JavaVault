@@ -29,8 +29,10 @@ replay_pid*
 # VS Code
 .vscode/
 
+# Project runtime
 keys/
 vaults/
+runtime/
 
 # Maven
 target/
