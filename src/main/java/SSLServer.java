@@ -12,6 +12,11 @@ public class SSLServer {
     static final String TLS_PROTOCOL = "TLSv1.3";
 
     public static void main(String[] args) throws Exception {
+        // Only for testing purposes. A demo account is created for initial testing.
+        // TODO: Remove this block in the production version
+        Authenticator authenticator = new Authenticator();
+        authenticator.createUserIfMissing("testuser", "changeit");
+
         // Load the server keystore
         KeyStore keyStore = KeyStore.getInstance(KEYSTORE_TYPE);
         try (FileInputStream fis = new FileInputStream(KEYSTORE_PATH)) {

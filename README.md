@@ -142,6 +142,7 @@ Runtime values are currently constants in the Java source:
 - Server keystore: `runtime/keys/server.p12`
 - Client truststore: `runtime/keys/client_truststore.p12`
 - Vault root: `runtime/vaults`
+- SQLite database: `runtime/users.db`
 
 ## Implementation status
 
@@ -158,9 +159,3 @@ Implemented:
 Not yet implemented:
 
 - Real credential storage and password verification
-- Send, get, delete, and list server/client operations
-- Authentication state enforcement on operations
-- Database-backed user management
-- Checksums and integrity verification
-- User-facing command-line interface
-- Externalized configuration and production secrets
