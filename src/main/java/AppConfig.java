@@ -39,6 +39,11 @@ final class AppConfig {
         return string("JAVAVAULT_VAULTS_DIR", "VAULTS_DIR", "runtime/vaults");
     }
 
+    static String auditLogPath() {
+        return string("JAVAVAULT_AUDIT_LOG_PATH", "AUDIT_LOG_PATH",
+                "runtime/logs/client-operations.log");
+    }
+
     /** Returns the configured maximum plaintext upload size, defaulting to 2 GB. */
     static long maxFileSizeBytes() {
         return parseMaxFileSizeBytes(string(

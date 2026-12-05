@@ -86,6 +86,7 @@ The server listens with a TLS 1.3 socket and handles authentication and vault op
 - Per-user vault directories
 - Account lockout for five consecutive failed password attempts (5-minute lockout)
 - Client-side AES-192-GCM encryption before upload and authenticated decryption after download
+- Server-side append-only audit log for client account and vault operations
 - Add, read, delete, and list file operations in the `Vault` API
 - Chunked file sender and receiver utilities
 - JUnit tests for vault and file transfer behavior
@@ -191,12 +192,15 @@ Runtime settings are read from environment variables. Defaults are provided for 
 | `JAVAVAULT_TRUSTSTORE_PASSWORD` | `changeit` | Client |
 | `JAVAVAULT_DATABASE_PATH` | `runtime/users.db` | Authenticator |
 | `JAVAVAULT_VAULTS_DIR` | `runtime/vaults` | Vault |
+| `JAVAVAULT_AUDIT_LOG_PATH` | `runtime/logs/client-operations.log` | Server audit log |
 | `JAVAVAULT_MAX_FILE_SIZE_BYTES` | `2000000000` (2 GB) | Client and server upload limit |
 | `JAVAVAULT_MAX_VAULT_STORAGE_BYTES` | `15000000000` (15 GB) | Per-account vault storage quota |
 
 `MAX_FILE_SIZE_BYTES` is also accepted as an alias. Uploads larger than the configured maximum are rejected by the client before transfer and independently by the server while receiving files.
 
 `MAX_VAULT_STORAGE_BYTES` is accepted as an alias for the storage quota. The server counts actual stored bytes, including encryption metadata, and rejects uploads that exceed the account quota. The Vault page displays used storage, percentage, and remaining storage, updating after uploads and deletions.
+
+The server appends one tab-separated audit record per client operation. Each record contains a UTC timestamp, account (when known), operation, result, and non-sensitive details such as a filename or storage totals. Passwords and file contents are never logged. The default file is `runtime/logs/client-operations.log`; set `JAVAVAULT_AUDIT_LOG_PATH` (or `AUDIT_LOG_PATH`) to store it elsewhere. Read the log from the server with `tail -f runtime/logs/client-operations.log`.
 
 TLS and store algorithm parameters are implementation constants and are not environment settings:
 

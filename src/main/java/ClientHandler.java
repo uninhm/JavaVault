@@ -64,6 +64,9 @@ public class ClientHandler implements Runnable {
                 }
             }
             
+            if (username != null) {
+                ClientOperationLog.record(username, "DISCONNECT", "CLOSED", null);
+            }
             System.out.println("Client disconnected: " + clientSocket.getInetAddress());
         } catch (IOException e) {
             System.err.println("ClientHandler error: " + e.getMessage());
@@ -78,11 +81,13 @@ public class ClientHandler implements Runnable {
         
         AuthenticationResult authentication = authenticator.authenticateUser(username, password);
         if (authentication == AuthenticationResult.ACCOUNT_LOCKED) {
+            auditAs(username, "AUTHENTICATE", ErrorCode.ACCOUNT_LOCKED, null);
             out.writeInt(ErrorCode.ACCOUNT_LOCKED.getCode());
             out.flush();
             return;
         }
         if (authentication != AuthenticationResult.AUTHENTICATED) {
+            auditAs(username, "AUTHENTICATE", ErrorCode.AUTHENTICATION_FAILED, null);
             out.writeInt(ErrorCode.AUTHENTICATION_FAILED.getCode());
             out.flush();
             return;
@@ -96,17 +101,20 @@ public class ClientHandler implements Runnable {
             this.vault = new Vault(username);
         } catch (IOException e) {
             System.err.println("Error initializing vault for user " + username + ": " + e.getMessage());
+            auditAs(username, "AUTHENTICATE", ErrorCode.INTERNAL_SERVER_ERROR, null);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
             out.flush();
             return;
         }
 
+        audit("AUTHENTICATE", ErrorCode.SUCCESS, null);
         out.writeInt(ErrorCode.SUCCESS.getCode());
         out.flush();
     }
     
     void handleNewFile(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
+            audit("UPLOAD", ErrorCode.NOT_AUTHENTICATED, null);
             out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
             out.flush();
             return;
@@ -114,17 +122,23 @@ public class ClientHandler implements Runnable {
 
         try {
             long maxEncryptedSize = AppConfig.maxFileSizeBytes() + FileEncryption.ENVELOPE_OVERHEAD_BYTES;
-            vault.receiveFile(in, maxEncryptedSize, AppConfig.maxVaultStorageBytes());
+            String fileName = vault.receiveFile(in, maxEncryptedSize, AppConfig.maxVaultStorageBytes());
+            audit("UPLOAD", ErrorCode.SUCCESS, fileName);
             out.writeInt(ErrorCode.SUCCESS.getCode());
         } catch (StorageQuotaExceededException e) {
+            audit("UPLOAD", ErrorCode.STORAGE_QUOTA_EXCEEDED, null);
             out.writeInt(ErrorCode.STORAGE_QUOTA_EXCEEDED.getCode());
         } catch (FileTooLargeException e) {
+            audit("UPLOAD", ErrorCode.FILE_TOO_LARGE, null);
             out.writeInt(ErrorCode.FILE_TOO_LARGE.getCode());
         } catch (FileAlreadyExistsException e) {
+            audit("UPLOAD", ErrorCode.FILE_ALREADY_EXISTS, null);
             out.writeInt(ErrorCode.FILE_ALREADY_EXISTS.getCode());
         } catch (IllegalArgumentException e) {
+            audit("UPLOAD", ErrorCode.INVALID_OPERATION, null);
             out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
         } catch (IOException e) {
+            audit("UPLOAD", ErrorCode.INTERNAL_SERVER_ERROR, null);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         }
         out.flush();
@@ -132,6 +146,7 @@ public class ClientHandler implements Runnable {
 
     void handleStorageUsage(DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
+            audit("STORAGE_USAGE", ErrorCode.NOT_AUTHENTICATED, null);
             out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
             out.flush();
             return;
@@ -143,10 +158,12 @@ public class ClientHandler implements Runnable {
             usedBytes = vault.getStorageUsageBytes();
             quotaBytes = AppConfig.maxVaultStorageBytes();
         } catch (IOException e) {
+            audit("STORAGE_USAGE", ErrorCode.INTERNAL_SERVER_ERROR, null);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
             out.flush();
             return;
         }
+        audit("STORAGE_USAGE", ErrorCode.SUCCESS, "used=" + usedBytes + ";quota=" + quotaBytes);
         out.writeInt(ErrorCode.SUCCESS.getCode());
         out.writeLong(usedBytes);
         out.writeLong(quotaBytes);
@@ -155,6 +172,7 @@ public class ClientHandler implements Runnable {
 
     void handleGetWrappedFileKey(DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
+            audit("CHANGE_PASSWORD", ErrorCode.NOT_AUTHENTICATED, null);
             out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
             out.flush();
             return;
@@ -191,6 +209,7 @@ public class ClientHandler implements Runnable {
         String newPassword = in.readUTF();
         int wrappedKeyLength = in.readInt();
         if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
+            audit("CHANGE_PASSWORD", ErrorCode.INVALID_OPERATION, null);
             out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
             out.flush();
             throw new IOException("Invalid wrapped file key length");
@@ -202,17 +221,23 @@ public class ClientHandler implements Runnable {
             AuthenticationResult result = new Authenticator().changePassword(
                     username, currentPassword, newPassword, wrappedKey);
             if (result == AuthenticationResult.AUTHENTICATED) {
+                audit("CHANGE_PASSWORD", ErrorCode.SUCCESS, null);
                 out.writeInt(ErrorCode.SUCCESS.getCode());
             } else if (result == AuthenticationResult.ACCOUNT_LOCKED) {
+                audit("CHANGE_PASSWORD", ErrorCode.ACCOUNT_LOCKED, null);
                 out.writeInt(ErrorCode.ACCOUNT_LOCKED.getCode());
             } else {
+                audit("CHANGE_PASSWORD", ErrorCode.AUTHENTICATION_FAILED, null);
                 out.writeInt(ErrorCode.AUTHENTICATION_FAILED.getCode());
             }
         } catch (IllegalArgumentException e) {
-            out.writeInt(e.getMessage() != null && e.getMessage().startsWith("Weak password")
-                    ? ErrorCode.WEAK_PASSWORD.getCode()
-                    : ErrorCode.INVALID_OPERATION.getCode());
+            ErrorCode result = e.getMessage() != null && e.getMessage().startsWith("Weak password")
+                    ? ErrorCode.WEAK_PASSWORD
+                    : ErrorCode.INVALID_OPERATION;
+            audit("CHANGE_PASSWORD", result, null);
+            out.writeInt(result.getCode());
         } catch (IllegalStateException e) {
+            audit("CHANGE_PASSWORD", ErrorCode.INTERNAL_SERVER_ERROR, null);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         } finally {
             java.util.Arrays.fill(wrappedKey, (byte) 0);
@@ -222,6 +247,7 @@ public class ClientHandler implements Runnable {
 
     void handleGetFile(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
+            audit("DOWNLOAD", ErrorCode.NOT_AUTHENTICATED, null);
             out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
             out.flush();
             return;
@@ -230,6 +256,7 @@ public class ClientHandler implements Runnable {
         String fileName = in.readUTF();
         java.io.File file = vault.getFilePath(fileName).toFile();
         if (!file.isFile()) {
+            audit("DOWNLOAD", ErrorCode.FILE_NOT_FOUND, fileName);
             out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
             out.flush();
             return;
@@ -237,12 +264,19 @@ public class ClientHandler implements Runnable {
 
         out.writeInt(ErrorCode.SUCCESS.getCode());
         out.flush();
-        new FileSender(out).send(file);
-        out.flush();
+        try {
+            new FileSender(out).send(file);
+            out.flush();
+            audit("DOWNLOAD", ErrorCode.SUCCESS, fileName);
+        } catch (IOException e) {
+            audit("DOWNLOAD", ErrorCode.INTERNAL_SERVER_ERROR, fileName);
+            throw e;
+        }
     }
 
     void handleDeleteFile(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
+            audit("DELETE", ErrorCode.NOT_AUTHENTICATED, null);
             out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
             out.flush();
             return;
@@ -251,10 +285,13 @@ public class ClientHandler implements Runnable {
         String fileName = in.readUTF();
         try {
             vault.delete(fileName);
+            audit("DELETE", ErrorCode.SUCCESS, fileName);
             out.writeInt(ErrorCode.SUCCESS.getCode());
         } catch (NoSuchFileException e) {
+            audit("DELETE", ErrorCode.FILE_NOT_FOUND, fileName);
             out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
         } catch (IOException e) {
+            audit("DELETE", ErrorCode.INTERNAL_SERVER_ERROR, fileName);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         }
         out.flush();
@@ -262,6 +299,7 @@ public class ClientHandler implements Runnable {
 
     void handleListFiles(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
+            audit("LIST_FILES", ErrorCode.NOT_AUTHENTICATED, null);
             out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
             out.flush();
             return;
@@ -269,12 +307,14 @@ public class ClientHandler implements Runnable {
 
         try {
             java.util.List<String> files = vault.listFiles();
+            audit("LIST_FILES", ErrorCode.SUCCESS, "count=" + files.size());
             out.writeInt(ErrorCode.SUCCESS.getCode());
             out.writeInt(files.size());
             for (String fileName : files) {
                 out.writeUTF(fileName);
             }
         } catch (IOException e) {
+            audit("LIST_FILES", ErrorCode.INTERNAL_SERVER_ERROR, null);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         }
         out.flush();
@@ -294,27 +334,41 @@ public class ClientHandler implements Runnable {
 
         try {
             if (!authenticator.isUsernameAvailable(username)) {
+                auditAs(username, "CREATE_ACCOUNT", ErrorCode.USERNAME_EXISTS, null);
                 out.writeInt(ErrorCode.USERNAME_EXISTS.getCode());
                 out.flush();
                 return;
             }
 
             authenticator.createUser(username, password);
+            auditAs(username, "CREATE_ACCOUNT", ErrorCode.SUCCESS, null);
             out.writeInt(ErrorCode.SUCCESS.getCode());
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && e.getMessage().startsWith("Weak password")) {
+                auditAs(username, "CREATE_ACCOUNT", ErrorCode.WEAK_PASSWORD, null);
                 out.writeInt(ErrorCode.WEAK_PASSWORD.getCode());
             } else {
+                auditAs(username, "CREATE_ACCOUNT", ErrorCode.INVALID_USERNAME, null);
                 out.writeInt(ErrorCode.INVALID_USERNAME.getCode());
             }
         } catch (IllegalStateException e) {
+            auditAs(username, "CREATE_ACCOUNT", ErrorCode.INTERNAL_SERVER_ERROR, null);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         }
         out.flush();
     }
 
     void handleUnknownOperation(DataInputStream in, DataOutputStream out) throws IOException {
+        audit("UNKNOWN_OPERATION", ErrorCode.INVALID_OPERATION, null);
         out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
         out.flush();
+    }
+
+    private void audit(String operation, ErrorCode outcome, String details) {
+        auditAs(username, operation, outcome, details);
+    }
+
+    private void auditAs(String account, String operation, ErrorCode outcome, String details) {
+        ClientOperationLog.record(account, operation, outcome.name(), details);
     }
 }
