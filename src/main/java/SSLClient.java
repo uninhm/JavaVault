@@ -56,14 +56,6 @@ public class SSLClient implements AutoCloseable {
         this.out = out;
     }
 
-    public static void main(String[] args) throws Exception {
-        try (SSLClient client = new SSLClient()) {
-            // Authenticate using the configured client credentials
-            ErrorCode replyError = client.authenticate("testuser", "changeit");
-            System.out.println("Server replied: " + replyError);
-        }
-    }
-
     public ErrorCode authenticate(String username, String password) throws java.io.IOException {
         out.writeInt(OperationCode.AUTHENTICATE.getCode());
         out.writeUTF(username);
