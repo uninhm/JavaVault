@@ -20,16 +20,16 @@ class FileReceiver {
             String fileName = new String(nameBytes);
 
             FileOutputStream outputStream = new FileOutputStream(path.resolve(fileName).toFile(), true);
-            for (int i = 0; i + 1024 < fileLength; i += 1024) {
-                byte[] filePacket = new byte[1024];
-                this.in.readFully(filePacket, 0, 1024);
+            int packetsReceived = 0;
+            int packetCount = (fileLength + 1023) / 1024;
+            for (int offset = 0; offset < fileLength; offset += 1024) {
+                int packetLength = Math.min(1024, fileLength - offset);
+                byte[] filePacket = new byte[packetLength];
+                this.in.readFully(filePacket, 0, packetLength);
                 outputStream.write(filePacket);
-                System.out.println("Received packet " + (i / 1024 + 1) + "/" + (fileLength / 1024 + 1));
+                packetsReceived++;
+                System.out.println("Received packet " + packetsReceived + "/" + packetCount);
             }
-            byte[] filePacket = new byte[fileLength % 1024];
-            this.in.readFully(filePacket, 0, fileLength % 1024);
-            outputStream.write(filePacket);
-            System.out.println("Received packet " + (fileLength / 1024 + 1) + "/" + (fileLength / 1024 + 1));
             outputStream.close();
 
             // TODO: Implement checksum verification

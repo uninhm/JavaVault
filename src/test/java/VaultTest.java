@@ -10,9 +10,18 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Random;
 
+/**
+ * Integration-style unit tests for Vault file operations and error cases.
+ */
 class VaultTest {
+    /** Vault instance created for each test in an isolated temporary directory. */
     Vault vault;
 
+    /**
+     * Creates a new random temporary vault before every test method.
+     *
+     * @throws IOException if the temporary vault directory cannot be created
+     */
     @BeforeEach
     void setUp() throws IOException {
         Random rnd = new Random();
@@ -23,6 +32,11 @@ class VaultTest {
         );
     }
 
+    /**
+     * Verifies adding, listing, reading, deleting, and reopening vault files.
+     *
+     * @throws IOException if a Vault operation fails unexpectedly
+     */
     @Test
     void testOperations() throws IOException {
         vault.addFile("file1", "Hello1".getBytes());
@@ -61,6 +75,12 @@ class VaultTest {
         );
     }
 
+    /**
+     * Verifies that duplicate files and operations on missing files throw
+     * the expected {@link IOException} subclasses.
+     *
+     * @throws IOException if a setup operation fails unexpectedly
+     */
     @Test
     void testExceptions() throws IOException {
         // We can't delete a file that doesn't exist
