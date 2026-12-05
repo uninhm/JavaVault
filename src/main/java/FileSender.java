@@ -11,32 +11,28 @@ class FileSender {
     }
 
     public void send(File file) throws IOException {
-        try {
-            // this.out.writeByte(1); // Sends the type of operation (1 = send a new file)
-            byte[] name = file.getName().getBytes();
-            int fileSize = (int) file.length();
-            String filePath = file.getAbsolutePath();
+        byte[] name = file.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int fileSize = (int) file.length();
 
-            this.out.writeInt(name.length);
-            this.out.writeInt(fileSize);
+        this.out.writeInt(name.length);
+        this.out.writeInt(fileSize);
+        this.out.write(name);
 
-            this.out.write(name);
-
-            // Sends the file by packets of 1KB
-            FileInputStream inputStream = new FileInputStream(filePath);
-            for (int i = 0; i < fileSize; i += 1024) {
-                byte[] packet = new byte[1024];
-                for (int j = 0; j < Math.min(1024, fileSize - i); j++) {
-                    packet[j] = (byte) inputStream.read();
+        try (FileInputStream inputStream = new FileInputStream(file)) {
+            byte[] packet = new byte[1024];
+            int remaining = fileSize;
+            while (remaining > 0) {
+                int packetLength = Math.min(packet.length, remaining);
+                int bytesRead = inputStream.readNBytes(packet, 0, packetLength);
+                if (bytesRead <= 0) {
+                    throw new IOException("Unexpected end of file: " + file);
                 }
-                this.out.write(packet);
-                System.out.println("Sent packet " + (i / 1024 + 1) + "/" + (fileSize / 1024 + 1));
+                this.out.write(packet, 0, bytesRead);
+                remaining -= bytesRead;
             }
-            inputStream.close();
-            // TODO : Implement checksum verification
-            // this.out.write(file.checksum().getBytes());
-        } catch (IOException e) {
-            System.out.println("Error sending file packet : " + e);
+            if (fileSize == 0) {
+                // Empty files still have their header and no content packets.
+            }
         }
     }
 }

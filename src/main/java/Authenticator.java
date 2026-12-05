@@ -1,4 +1,3 @@
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -54,16 +53,6 @@ class Authenticator {
     public Authenticator(String databasePath) {
         if (databasePath == null || databasePath.isBlank()) {
             throw new IllegalArgumentException("Database path must not be blank");
-        }
-
-        try {
-            Path path = Path.of(databasePath);
-            Path parent = path.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-        } catch (Exception e) {
-            throw new IllegalStateException("Could not prepare the database directory", e);
         }
 
         this.databaseUrl = "jdbc:sqlite:" + databasePath;

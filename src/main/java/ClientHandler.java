@@ -84,20 +84,84 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
     
-    void handleNewFile(DataInputStream in, DataOutputStream out) {
-        throw new UnsupportedOperationException("New file operation not implemented yet");
+    void handleNewFile(DataInputStream in, DataOutputStream out) throws IOException {
+        if (vault == null || username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        try {
+            new FileReceiver(in).receive(vault.getPath());
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (java.nio.file.FileAlreadyExistsException e) {
+            out.writeInt(ErrorCode.FILE_ALREADY_EXISTS.getCode());
+        } catch (IllegalArgumentException e) {
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+        } catch (IOException e) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        }
+        out.flush();
     }
 
-    void handleGetFile(DataInputStream in, DataOutputStream out) {
-        throw new UnsupportedOperationException("Get file operation not implemented yet");
+    void handleGetFile(DataInputStream in, DataOutputStream out) throws IOException {
+        if (vault == null || username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        String fileName = in.readUTF();
+        java.io.File file = vault.getFilePath(fileName).toFile();
+        if (!file.isFile()) {
+            out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
+            out.flush();
+            return;
+        }
+
+        out.writeInt(ErrorCode.SUCCESS.getCode());
+        out.flush();
+        new FileSender(out).send(file);
+        out.flush();
     }
 
-    void handleDeleteFile(DataInputStream in, DataOutputStream out) {
-        throw new UnsupportedOperationException("Delete file operation not implemented yet");
+    void handleDeleteFile(DataInputStream in, DataOutputStream out) throws IOException {
+        if (vault == null || username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        String fileName = in.readUTF();
+        try {
+            vault.delete(fileName);
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (java.nio.file.NoSuchFileException e) {
+            out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
+        } catch (IOException e) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        }
+        out.flush();
     }
 
-    void handleListFiles(DataInputStream in, DataOutputStream out) {
-        throw new UnsupportedOperationException("List files operation not implemented yet");
+    void handleListFiles(DataInputStream in, DataOutputStream out) throws IOException {
+        if (vault == null || username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        try {
+            java.util.List<String> files = vault.listFiles();
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+            out.writeInt(files.size());
+            for (String fileName : files) {
+                out.writeUTF(fileName);
+            }
+        } catch (IOException e) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        }
+        out.flush();
     }
 
     void handleUnknownOperation(DataInputStream in, DataOutputStream out) throws IOException {
