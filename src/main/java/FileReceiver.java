@@ -20,27 +20,28 @@ class FileReceiver {
             String fileName = new String(nameBytes);
 
             FileOutputStream outputStream = new FileOutputStream(path.resolve(fileName).toFile(), true);
-            for (int i=0;i+1024<fileLength; i+= 1024){
+            for (int i = 0; i + 1024 < fileLength; i += 1024) {
                 byte[] filePacket = new byte[1024];
                 this.in.readFully(filePacket, 0, 1024);
                 outputStream.write(filePacket);
-                System.out.println("Received packet " + (i/1024 + 1) + "/" + (fileLength/1024 + 1));
+                System.out.println("Received packet " + (i / 1024 + 1) + "/" + (fileLength / 1024 + 1));
             }
             byte[] filePacket = new byte[fileLength % 1024];
             this.in.readFully(filePacket, 0, fileLength % 1024);
             outputStream.write(filePacket);
-            System.out.println("Received packet " + (fileLength/1024 + 1) + "/" + (fileLength/1024 + 1));
+            System.out.println("Received packet " + (fileLength / 1024 + 1) + "/" + (fileLength / 1024 + 1));
             outputStream.close();
 
             // TODO: Implement checksum verification
-            /*byte[] checksumBytes = new byte[256];
-            this.in.readFully(checksumBytes, 0, 256);
-            String checksum = new String(checksumBytes);
-            return new FilePacket(fileName, fileContent, checksum);*/
+            /*
+             * byte[] checksumBytes = new byte[256];
+             * this.in.readFully(checksumBytes, 0, 256);
+             * String checksum = new String(checksumBytes);
+             * return new FilePacket(fileName, fileContent, checksum);
+             */
 
         } catch (IOException e) {
-            System.out.println("Error receiving file packet : " + e); 
+            System.out.println("Error receiving file packet : " + e);
         }
     }
 }
-

@@ -6,7 +6,7 @@ import java.io.IOException;
 class FileSender {
     private final DataOutputStream out;
 
-    public FileSender(DataOutputStream out){
+    public FileSender(DataOutputStream out) {
         this.out = out;
     }
 
@@ -24,19 +24,19 @@ class FileSender {
 
             // Sends the file by packets of 1KB
             FileInputStream inputStream = new FileInputStream(filePath);
-            for (int i=0 ; i<fileSize; i+=1024){
+            for (int i = 0; i < fileSize; i += 1024) {
                 byte[] packet = new byte[1024];
-                for (int j=0 ; j<Math.min(1024, fileSize - i) ; j++){
+                for (int j = 0; j < Math.min(1024, fileSize - i); j++) {
                     packet[j] = (byte) inputStream.read();
                 }
                 this.out.write(packet);
-                System.out.println("Sent packet " + (i/1024 + 1) + "/" + (fileSize/1024 + 1));
+                System.out.println("Sent packet " + (i / 1024 + 1) + "/" + (fileSize / 1024 + 1));
             }
             inputStream.close();
             // TODO : Implement checksum verification
             // this.out.write(file.checksum().getBytes());
-        } catch(IOException e){
-            System.out.println("Error sending file packet : "+ e);
+        } catch (IOException e) {
+            System.out.println("Error sending file packet : " + e);
         }
     }
 }
