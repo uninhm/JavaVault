@@ -1,10 +1,7 @@
 import java.io.*;
 import java.net.Socket;
-import java.nio.file.Path;
 
 public class ClientHandler implements Runnable {
-    static final Path VAULTS_DIR = Path.of("vaults");
-
     Socket clientSocket;
     String username;
     Vault vault;

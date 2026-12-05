@@ -1,4 +1,5 @@
 class Authenticator {
+
     public Authenticator() {
         // throw new UnsupportedOperationException("Unimplemented!");
     }

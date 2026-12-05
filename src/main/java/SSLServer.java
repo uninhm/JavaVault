@@ -6,10 +6,14 @@ public class SSLServer {
     static final int PORT = 8443;
     static final String KEYSTORE_PATH = "keys/server.p12";
     static final String KEYSTORE_PASSWORD = "changeit";
+    static final String DB_FILE_PATH = "users.db";
+    static final String VAULTS_DIR = "vaults";
+    static final String KEYSTORE_TYPE = "PKCS12";
+    static final String TLS_PROTOCOL = "TLSv1.3";
 
     public static void main(String[] args) throws Exception {
         // Load the server keystore
-        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+        KeyStore keyStore = KeyStore.getInstance(KEYSTORE_TYPE);
         try (FileInputStream fis = new FileInputStream(KEYSTORE_PATH)) {
             keyStore.load(fis, KEYSTORE_PASSWORD.toCharArray());
         }
@@ -19,7 +23,7 @@ public class SSLServer {
         kmf.init(keyStore, KEYSTORE_PASSWORD.toCharArray());
 
         // Initialize SSLContext
-        SSLContext sslContext = SSLContext.getInstance("TLSv1.3");
+        SSLContext sslContext = SSLContext.getInstance(TLS_PROTOCOL);
         sslContext.init(kmf.getKeyManagers(), null, null);
 
         // Create SSLServerSocket

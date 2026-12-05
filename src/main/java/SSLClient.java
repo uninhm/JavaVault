@@ -17,10 +17,12 @@ public class SSLClient {
     static final String TRUSTSTORE_PASSWORD = "changeit";
     static final String HOST = "localhost";
     static final int PORT = 8443;
+    static final String TRUSTSTORE_TYPE = "PKCS12";
+    static final String TLS_PROTOCOL = "TLSv1.3";
 
     public static void main(String[] args) throws Exception {
         // Load the client truststore
-        KeyStore trustStore = KeyStore.getInstance("PKCS12");
+        KeyStore trustStore = KeyStore.getInstance(TRUSTSTORE_TYPE);
         try (FileInputStream fis = new FileInputStream(TRUSTSTORE_PATH)) {
             trustStore.load(fis, TRUSTSTORE_PASSWORD.toCharArray());
         }
@@ -30,7 +32,7 @@ public class SSLClient {
         tmf.init(trustStore);
 
         // Initialize SSLContext
-        SSLContext sslContext = SSLContext.getInstance("TLSv1.3");
+        SSLContext sslContext = SSLContext.getInstance(TLS_PROTOCOL);
         sslContext.init(null, tmf.getTrustManagers(), null);
 
         // Create SSLSocket and connect
@@ -47,7 +49,7 @@ public class SSLClient {
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
                  DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()))) {
 
-                // Authenticate as "testuser" with password "changeit"
+                // Authenticate using the configured client credentials
                 out.writeInt(OperationCode.AUTHENTICATE.getCode()); // Operation code for authentication
                 out.writeUTF("testuser");
                 out.writeUTF("changeit");
