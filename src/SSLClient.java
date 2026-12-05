@@ -39,8 +39,8 @@ public class SSLClient {
             
             SSLParameters sslParams = socket.getSSLParameters();
 
-            // Enable hostname verification (this would be necessary in a real-world scenario)
-            // sslParams.setEndpointIdentificationAlgorithm("HTTPS");
+            // Enable hostname verification
+            sslParams.setEndpointIdentificationAlgorithm("HTTPS");
  
             socket.setSSLParameters(sslParams);
 
