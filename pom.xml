@@ -33,6 +33,7 @@
 
     <build>
         <plugins>
+            <!-- Runs JUnit tests during Maven's test phase and generates test reports. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
