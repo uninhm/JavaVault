@@ -147,6 +147,8 @@ The server and client exchange Java `DataInputStream`/`DataOutputStream` values 
 | List files | 4 | Reserved for implementation |
 | Create user | 5 | UTF-8 username, UTF-8 password |
 | Get storage usage | 6 | Returns used bytes and account quota |
+| Get wrapped file key | 7 | Returns the account's encrypted vault key |
+| Change password | 8 | Current/new password and client-wrapped vault key |
 
 Responses use integer values from `ErrorCode`:
 
@@ -173,7 +175,7 @@ File packets encode their payload length as a 64-bit integer so files larger tha
 
 Files are encrypted by the client with AES-192 in GCM mode before they are sent. A fresh random 96-bit nonce is generated for each file, and the GCM authentication tag detects tampering. The server stores and returns the encrypted bytes without access to the encryption key.
 
-The AES key is derived locally from the account username and password using PBKDF2-HMAC-SHA-256 (600,000 iterations). This lets the account use the same key on another client without sending or storing the key on the server. The key is not stored on disk by the client. Changing or losing the account password changes the derived key, so existing encrypted files can no longer be decrypted; download and re-upload files with the new password before changing it. Files already stored in plaintext before this feature was introduced must be downloaded and uploaded again to be encrypted.
+The initial AES file key is derived locally from the account username and password using PBKDF2-HMAC-SHA-256 (600,000 iterations). When the user changes their password, the client encrypts that existing file key with a key derived from the new password and stores only the encrypted envelope on the server. On later logins, the client unwraps the same file key locally, so existing vault files remain available and the server never receives the key in plaintext. Password changes require the current password; forgotten-password recovery is not provided. Files stored in plaintext before encryption was introduced must still be downloaded and re-uploaded to be encrypted.
 
 ## Configuration
 

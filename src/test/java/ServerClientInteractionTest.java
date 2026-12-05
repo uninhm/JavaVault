@@ -20,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 class ServerClientInteractionTest {
     private static final String TEST_USERNAME = "javatest_f7C91xQm_4Z2";
     private static final String TEST_PASSWORD = "StrongTestUser!123";
+    private static final String NEW_TEST_PASSWORD = "NewStrongTestUser!456";
     private static final String TEST_FILE_NAME = "test.txt";
 
     @TempDir
@@ -40,15 +41,19 @@ class ServerClientInteractionTest {
 
         try (ServerSocket server = new ServerSocket(0)) {
             Thread serverThread = new Thread(() -> {
-                try (Socket socket = server.accept()) {
-                    new ClientHandler(socket).run();
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
+                for (int connection = 0; connection < 2; connection++) {
+                    try (Socket socket = server.accept()) {
+                        new ClientHandler(socket).run();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
                 }
             });
             serverThread.setDaemon(true);
             serverThread.start();
 
+            byte[] content = Files.readAllBytes(Path.of("src", "test", "resources", TEST_FILE_NAME));
+            long initialUsedBytes;
             try (Socket socket = new Socket("localhost", server.getLocalPort());
                  DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
                  DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
@@ -59,10 +64,10 @@ class ServerClientInteractionTest {
                 Result<StorageUsage> initialUsage = client.getStorageUsage();
                 assertEquals(ErrorCode.SUCCESS, initialUsage.errorCode());
                 assertEquals(AppConfig.maxVaultStorageBytes(), initialUsage.data().quotaBytes());
+                initialUsedBytes = initialUsage.data().usedBytes();
 
                 // Upload the existing test resource
                 Path source = Path.of("src", "test", "resources", TEST_FILE_NAME);
-                byte[] content = Files.readAllBytes(source);
                 assertEquals(ErrorCode.SUCCESS, client.sendFile(source.toString()));
                 Path storedFile = Path.of(AppConfig.vaultsDir())
                         .resolve(TEST_USERNAME)
@@ -71,6 +76,17 @@ class ServerClientInteractionTest {
                 Result<StorageUsage> updatedUsage = client.getStorageUsage();
                 assertEquals(initialUsage.data().usedBytes() + Files.size(storedFile),
                         updatedUsage.data().usedBytes());
+
+                assertEquals(ErrorCode.AUTHENTICATION_FAILED,
+                        client.changePassword("WrongCurrentPassword!789", NEW_TEST_PASSWORD));
+                assertEquals(ErrorCode.SUCCESS, client.changePassword(TEST_PASSWORD, NEW_TEST_PASSWORD));
+            }
+
+            try (Socket socket = new Socket("localhost", server.getLocalPort());
+                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+                 DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+                 SSLClient client = new SSLClient(in, out)) {
+                assertEquals(ErrorCode.SUCCESS, client.authenticate(TEST_USERNAME, NEW_TEST_PASSWORD));
 
                 // List files in the vault
                 Result<List<String>> files = client.listFiles();
@@ -87,7 +103,7 @@ class ServerClientInteractionTest {
                 // Delete the file
                 assertEquals(ErrorCode.SUCCESS, client.deleteFile(TEST_FILE_NAME));
                 Result<StorageUsage> afterDelete = client.getStorageUsage();
-                assertEquals(initialUsage.data().usedBytes(), afterDelete.data().usedBytes());
+                assertEquals(initialUsedBytes, afterDelete.data().usedBytes());
             }
 
             serverThread.join(5000);

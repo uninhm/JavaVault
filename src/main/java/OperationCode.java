@@ -5,7 +5,9 @@ public enum OperationCode {
     DELETE_FILE(3),
     LIST_FILES(4),
     CREATE_USER(5),
-    GET_STORAGE_USAGE(6);
+    GET_STORAGE_USAGE(6),
+    GET_WRAPPED_FILE_KEY(7),
+    CHANGE_PASSWORD(8);
 
     private final int code;
 

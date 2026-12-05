@@ -76,4 +76,20 @@ class FileEncryptionTest {
             Files.deleteIfExists(encrypted);
         }
     }
+
+    @Test
+    void wrapsExistingFileKeyForNewPasswordAndRejectsWrongPassword() throws Exception {
+        SecretKey fileKey = FileEncryption.deriveKey("alice", "OriginalPassword!123");
+        SecretKey newPasswordKey = FileEncryption.deriveKey("alice", "ReplacementPassword!456");
+        byte[] wrappedKey = FileEncryption.wrapFileKey(fileKey, newPasswordKey);
+        try {
+            SecretKey restoredKey = FileEncryption.unwrapFileKey(wrappedKey, newPasswordKey);
+            assertArrayEquals(fileKey.getEncoded(), restoredKey.getEncoded());
+            assertThrows(java.security.GeneralSecurityException.class,
+                    () -> FileEncryption.unwrapFileKey(wrappedKey,
+                            FileEncryption.deriveKey("alice", "IncorrectPassword!789")));
+        } finally {
+            Arrays.fill(wrappedKey, (byte) 0);
+        }
+    }
 }

@@ -51,6 +51,12 @@ public class ClientHandler implements Runnable {
                     case 6:
                         handleStorageUsage(out);
                         break;
+                    case 7:
+                        handleGetWrappedFileKey(out);
+                        break;
+                    case 8:
+                        handleChangePassword(in, out);
+                        break;
                     default:
                         System.err.println("Unknown operation: " + op);
                         handleUnknownOperation(in, out);
@@ -144,6 +150,73 @@ public class ClientHandler implements Runnable {
         out.writeInt(ErrorCode.SUCCESS.getCode());
         out.writeLong(usedBytes);
         out.writeLong(quotaBytes);
+        out.flush();
+    }
+
+    void handleGetWrappedFileKey(DataOutputStream out) throws IOException {
+        if (vault == null || username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        byte[] wrappedKey = null;
+        try {
+            wrappedKey = new Authenticator().getWrappedFileKey(username);
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+            if (wrappedKey == null) {
+                out.writeInt(-1);
+            } else {
+                out.writeInt(wrappedKey.length);
+                out.write(wrappedKey);
+            }
+        } catch (IllegalStateException e) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        } finally {
+            if (wrappedKey != null) {
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            }
+        }
+        out.flush();
+    }
+
+    void handleChangePassword(DataInputStream in, DataOutputStream out) throws IOException {
+        if (vault == null || username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        String currentPassword = in.readUTF();
+        String newPassword = in.readUTF();
+        int wrappedKeyLength = in.readInt();
+        if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+            out.flush();
+            throw new IOException("Invalid wrapped file key length");
+        }
+
+        byte[] wrappedKey = new byte[wrappedKeyLength];
+        in.readFully(wrappedKey);
+        try {
+            AuthenticationResult result = new Authenticator().changePassword(
+                    username, currentPassword, newPassword, wrappedKey);
+            if (result == AuthenticationResult.AUTHENTICATED) {
+                out.writeInt(ErrorCode.SUCCESS.getCode());
+            } else if (result == AuthenticationResult.ACCOUNT_LOCKED) {
+                out.writeInt(ErrorCode.ACCOUNT_LOCKED.getCode());
+            } else {
+                out.writeInt(ErrorCode.AUTHENTICATION_FAILED.getCode());
+            }
+        } catch (IllegalArgumentException e) {
+            out.writeInt(e.getMessage() != null && e.getMessage().startsWith("Weak password")
+                    ? ErrorCode.WEAK_PASSWORD.getCode()
+                    : ErrorCode.INVALID_OPERATION.getCode());
+        } catch (IllegalStateException e) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        } finally {
+            java.util.Arrays.fill(wrappedKey, (byte) 0);
+        }
         out.flush();
     }
 

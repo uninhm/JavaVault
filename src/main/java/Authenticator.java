@@ -151,7 +151,8 @@ class Authenticator {
         synchronized (authenticationLock) {
             try (Connection connection = openConnection();
                  PreparedStatement statement = connection.prepareStatement(
-                         "UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = 0 "
+                         "UPDATE users SET password_hash = ?, file_key_wrap = NULL, "
+                                 + "failed_login_attempts = 0, locked_until = 0 "
                                  + "WHERE username = ?")) {
                 statement.setString(1, passwordHash);
                 statement.setString(2, username);
@@ -162,6 +163,90 @@ class Authenticator {
             } catch (SQLException e) {
                 throw databaseException("Could not update password for '" + username + "'", e);
             }
+        }
+    }
+
+    /**
+     * Changes a password after verifying the current password and saves the
+     * client-encrypted file-key envelope without exposing the file key.
+     *
+     * @return the credential verification result
+     */
+    public AuthenticationResult changePassword(String username, String currentPassword,
+            String newPassword, byte[] wrappedFileKey) {
+        if (username == null || currentPassword == null || newPassword == null) {
+            return AuthenticationResult.INVALID_CREDENTIALS;
+        }
+        if (wrappedFileKey == null || wrappedFileKey.length != FileEncryption.WRAPPED_KEY_BYTES) {
+            throw new IllegalArgumentException("Invalid wrapped file key");
+        }
+
+        synchronized (authenticationLock) {
+            long now = clock.millis();
+            try (Connection connection = openConnection();
+                 PreparedStatement select = connection.prepareStatement(
+                         "SELECT password_hash, failed_login_attempts, locked_until "
+                                 + "FROM users WHERE username = ?")) {
+                select.setString(1, username);
+                try (ResultSet result = select.executeQuery()) {
+                    if (!result.next()) {
+                        return AuthenticationResult.INVALID_CREDENTIALS;
+                    }
+
+                    String storedHash = result.getString("password_hash");
+                    int attempts = result.getInt("failed_login_attempts");
+                    long lockedUntil = result.getLong("locked_until");
+                    if (lockedUntil > now) {
+                        return AuthenticationResult.ACCOUNT_LOCKED;
+                    }
+                    if (lockedUntil != 0) {
+                        resetLoginFailures(connection, username);
+                        attempts = 0;
+                    }
+
+                    if (storedHash == null || !verifyPassword(currentPassword, storedHash)) {
+                        attempts++;
+                        long newLockedUntil = attempts >= MAX_FAILED_LOGIN_ATTEMPTS
+                                ? now + LOCKOUT_DURATION_MILLIS
+                                : 0;
+                        updateLoginFailures(connection, username, attempts, newLockedUntil);
+                        return newLockedUntil == 0
+                                ? AuthenticationResult.INVALID_CREDENTIALS
+                                : AuthenticationResult.ACCOUNT_LOCKED;
+                    }
+                }
+
+                resetLoginFailures(connection, username);
+                validatePassword(newPassword);
+                String newPasswordHash = hashPassword(newPassword);
+                try (PreparedStatement update = connection.prepareStatement(
+                        "UPDATE users SET password_hash = ?, file_key_wrap = ?, "
+                                + "failed_login_attempts = 0, locked_until = 0 WHERE username = ?")) {
+                    update.setString(1, newPasswordHash);
+                    update.setBytes(2, wrappedFileKey);
+                    update.setString(3, username);
+                    if (update.executeUpdate() == 0) {
+                        return AuthenticationResult.INVALID_CREDENTIALS;
+                    }
+                }
+                return AuthenticationResult.AUTHENTICATED;
+            } catch (SQLException e) {
+                throw databaseException("Could not change password for '" + username + "'", e);
+            }
+        }
+    }
+
+    /** Returns the client-encrypted file-key envelope for an account, if present. */
+    public byte[] getWrappedFileKey(String username) {
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT file_key_wrap FROM users WHERE username = ?")) {
+            statement.setString(1, username);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? result.getBytes("file_key_wrap") : null;
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not read the wrapped file key", e);
         }
     }
 
@@ -281,12 +366,14 @@ class Authenticator {
                             + "username TEXT PRIMARY KEY, "
                             + "password_hash TEXT, "
                             + "failed_login_attempts INTEGER NOT NULL DEFAULT 0, "
-                            + "locked_until INTEGER NOT NULL DEFAULT 0"
+                            + "locked_until INTEGER NOT NULL DEFAULT 0, "
+                            + "file_key_wrap BLOB"
                             + ")");
             addColumnIfMissing(connection, "failed_login_attempts",
                     "INTEGER NOT NULL DEFAULT 0");
             addColumnIfMissing(connection, "locked_until",
                     "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(connection, "file_key_wrap", "BLOB");
         } catch (SQLException e) {
             throw databaseException("Could not initialize the user database", e);
         }
