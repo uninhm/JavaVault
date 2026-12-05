@@ -8,11 +8,20 @@ import java.security.NoSuchAlgorithmException;
 class FileReceiver {
     private final DataInputStream in;
 
+    /** Creates a receiver that reads file packets from the given input stream. */
     public FileReceiver(DataInputStream in) {
         this.in = in;
     }
 
-    public void receive(Path path) throws IOException {
+    /**
+     * Receives a file packet, verifies its SHA-256 checksum, and stores the bytes.
+     *
+     * @param path directory where the received file is created
+     * @return the filename included in the packet
+     * @throws IOException if the packet is malformed, incomplete, or fails checksum validation
+     * @throws IllegalArgumentException if the filename escapes the destination directory
+     */
+    public String receive(Path path) throws IOException {
         int nameLength = this.in.readInt();
         int fileLength = this.in.readInt();
 
@@ -63,5 +72,6 @@ class FileReceiver {
             java.nio.file.Files.deleteIfExists(target);
             throw exception;
         }
+        return fileName;
     }
 }

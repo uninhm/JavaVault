@@ -4,8 +4,10 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.FileInputStream;
 import java.security.KeyStore;
+import java.security.GeneralSecurityException;
 import java.util.List;
 
+import javax.crypto.SecretKey;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -19,7 +21,13 @@ public class SSLClient implements AutoCloseable {
     private final SSLSocket socket;
     private final DataOutputStream out;
     private final DataInputStream in;
+    private SecretKey fileEncryptionKey;
 
+    /**
+     * Opens a TLS connection to the configured JavaVault server.
+     *
+     * @throws Exception if the trust store, TLS setup, or network connection fails
+     */
     public SSLClient() throws Exception {
         KeyStore trustStore = KeyStore.getInstance(TRUSTSTORE_TYPE);
         try (FileInputStream fis = new FileInputStream(AppConfig.truststorePath())) {
@@ -44,11 +52,10 @@ public class SSLClient implements AutoCloseable {
     }
 
     /**
-     * Creates an SSLClient using the provided input and output streams.
-     * This constructor is primarily intended for testing purposes,
-     * allowing the use of mock streams instead of a real socket connection.
-     * @param in
-     * @param out
+     * Creates a client using supplied streams instead of opening a TLS socket.
+     *
+     * @param in server response stream
+     * @param out request stream to the server
      */
     SSLClient(DataInputStream in, DataOutputStream out) {
         this.socket = null;
@@ -56,40 +63,105 @@ public class SSLClient implements AutoCloseable {
         this.out = out;
     }
 
+    /**
+     * Authenticates with the server and derives the local file-encryption key.
+     *
+     * @param username account name
+     * @param password account password
+     * @return authentication result
+     * @throws java.io.IOException if the request, response, or key derivation fails
+     */
     public ErrorCode authenticate(String username, String password) throws java.io.IOException {
         out.writeInt(OperationCode.AUTHENTICATE.getCode());
         out.writeUTF(username);
         out.writeUTF(password);
         out.flush();
-        return ErrorCode.fromCode(in.readInt());
+        ErrorCode result = ErrorCode.fromCode(in.readInt());
+        fileEncryptionKey = null;
+        if (result == ErrorCode.SUCCESS) {
+            try {
+                fileEncryptionKey = FileEncryption.deriveKey(username, password);
+            } catch (GeneralSecurityException exception) {
+                throw new java.io.IOException("Could not derive the file encryption key", exception);
+            }
+        }
+        return result;
     }
 
+    /**
+     * Encrypts and uploads a local file using the authenticated account key.
+     *
+     * @param filePath path to the local plaintext file
+     * @return upload result
+     * @throws java.io.IOException if encryption or network transfer fails
+     */
     public ErrorCode sendFile(String filePath) throws java.io.IOException {
+        if (fileEncryptionKey == null) {
+            return ErrorCode.NOT_AUTHENTICATED;
+        }
         java.io.File file = new java.io.File(filePath);
         if (!file.isFile()) {
             return ErrorCode.FILE_NOT_FOUND;
         }
 
-        out.writeInt(OperationCode.SEND_FILE.getCode());
-        out.flush();
-        new FileSender(out).send(file);
+        java.nio.file.Path encrypted = FileEncryption.encrypt(file.toPath(), fileEncryptionKey);
+        try {
+            if (java.nio.file.Files.size(encrypted) > Integer.MAX_VALUE
+                    || file.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 255) {
+                throw new java.io.IOException("File exceeds transfer format limits");
+            }
+            out.writeInt(OperationCode.SEND_FILE.getCode());
+            out.flush();
+            new FileSender(out).send(encrypted.toFile(), file.getName());
+        } finally {
+            java.nio.file.Files.deleteIfExists(encrypted);
+        }
         out.flush();
         return ErrorCode.fromCode(in.readInt());
     }
 
+    /**
+     * Downloads a vault file, verifies its integrity, and decrypts it locally.
+     *
+     * @param fileName vault filename
+     * @param destinationPath directory where the plaintext file will be written
+     * @return download result
+     * @throws java.io.IOException if transfer or authenticated decryption fails
+     */
     public ErrorCode getFile(String fileName, String destinationPath) throws java.io.IOException {
+        if (fileEncryptionKey == null) {
+            return ErrorCode.NOT_AUTHENTICATED;
+        }
         out.writeInt(OperationCode.GET_FILE.getCode());
         out.writeUTF(fileName);
         out.flush();
 
         ErrorCode reply = ErrorCode.fromCode(in.readInt());
         if (reply == ErrorCode.SUCCESS) {
-            java.nio.file.Files.createDirectories(java.nio.file.Path.of(destinationPath));
-            new FileReceiver(in).receive(java.nio.file.Path.of(destinationPath));
+            java.nio.file.Path destination = java.nio.file.Path.of(destinationPath);
+            java.nio.file.Files.createDirectories(destination);
+            java.nio.file.Path transferDirectory = java.nio.file.Files.createTempDirectory(destination,
+                    ".javatvault-transfer-");
+            try {
+                String receivedFileName = new FileReceiver(in).receive(transferDirectory);
+                if (!receivedFileName.equals(fileName)) {
+                    throw new java.io.IOException("Server returned a different file name");
+                }
+                FileEncryption.decrypt(transferDirectory.resolve(receivedFileName), destination,
+                        receivedFileName, fileEncryptionKey);
+            } finally {
+                try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.list(transferDirectory)) {
+                    for (java.nio.file.Path transferredFile : files.toList()) {
+                        java.nio.file.Files.deleteIfExists(transferredFile);
+                    }
+                }
+                java.nio.file.Files.deleteIfExists(transferDirectory);
+            }
         }
         return reply;
     }
 
+    /** Deletes a file from the authenticated user's vault. */
     public ErrorCode deleteFile(String fileName) throws java.io.IOException {
         out.writeInt(OperationCode.DELETE_FILE.getCode());
         out.writeUTF(fileName);
@@ -97,6 +169,7 @@ public class SSLClient implements AutoCloseable {
         return ErrorCode.fromCode(in.readInt());
     }
 
+    /** Lists filenames in the authenticated user's vault. */
     public Result<List<String>> listFiles() throws java.io.IOException {
         out.writeInt(OperationCode.LIST_FILES.getCode());
         out.flush();
@@ -130,6 +203,7 @@ public class SSLClient implements AutoCloseable {
         return ErrorCode.fromCode(in.readInt());
     }
 
+    /** Closes the connection streams and the underlying TLS socket, if present. */
     @Override
     public void close() throws java.io.IOException {
         in.close();

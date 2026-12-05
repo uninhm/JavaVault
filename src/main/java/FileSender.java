@@ -8,14 +8,30 @@ import java.security.NoSuchAlgorithmException;
 class FileSender {
     private final DataOutputStream out;
 
+    /** Creates a sender that writes file packets to the given output stream. */
     public FileSender(DataOutputStream out) {
         this.out = out;
     }
 
+    /** Sends a file using its local filename as the transfer filename. */
     public void send(File file) throws IOException {
-        byte[] name = file.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        int fileSize = (int) file.length();
+        send(file, file.getName());
+    }
 
+    /**
+     * Sends a file packet containing the supplied filename, file bytes, and checksum.
+     *
+     * @param file file whose bytes are sent
+     * @param fileName name to include in the packet
+     * @throws IOException if the file exceeds protocol limits or cannot be transmitted
+     */
+    public void send(File file, String fileName) throws IOException {
+        byte[] name = fileName.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        long length = file.length();
+        if (name.length <= 0 || name.length > 255 || length > Integer.MAX_VALUE) {
+            throw new IOException("File exceeds transfer format limits");
+        }
+        int fileSize = (int) length;
         this.out.writeInt(name.length);
         this.out.writeInt(fileSize);
         this.out.write(name);

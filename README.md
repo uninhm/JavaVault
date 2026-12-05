@@ -77,6 +77,7 @@ The server listens with a TLS 1.3 socket and handles authentication and vault op
 - PKCS12 server keystore and client truststore
 - Endpoint hostname verification
 - Per-user vault directories
+- Client-side AES-192-GCM encryption before upload and authenticated decryption after download
 - Add, read, delete, and list file operations in the `Vault` API
 - Chunked file sender and receiver utilities
 - JUnit tests for vault and file transfer behavior
@@ -132,8 +133,8 @@ The server and client exchange Java `DataInputStream`/`DataOutputStream` values 
 | Operation | Code | Payload |
 |---|---:|---|
 | Authenticate | 0 | UTF-8 username, UTF-8 password |
-| Send file | 1 | Reserved for implementation |
-| Get file | 2 | Reserved for implementation |
+| Send file | 1 | File name and AES-encrypted file packet |
+| Get file | 2 | UTF-8 file name; response includes an AES-encrypted file packet |
 | Delete file | 3 | Reserved for implementation |
 | List files | 4 | Reserved for implementation |
 | Create user | 5 | UTF-8 username, UTF-8 password |
@@ -153,6 +154,12 @@ Responses use integer values from `ErrorCode`:
 | Username already exists | 8 |
 | Invalid username | 9 |
 | Unknown error | 999 |
+
+### File encryption
+
+Files are encrypted by the client with AES-192 in GCM mode before they are sent. A fresh random 96-bit nonce is generated for each file, and the GCM authentication tag detects tampering. The server stores and returns the encrypted bytes without access to the encryption key.
+
+The AES key is derived locally from the account username and password using PBKDF2-HMAC-SHA-256 (600,000 iterations). This lets the account use the same key on another client without sending or storing the key on the server. The key is not stored on disk by the client. Changing or losing the account password changes the derived key, so existing encrypted files can no longer be decrypted; download and re-upload files with the new password before changing it. Files already stored in plaintext before this feature was introduced must be downloaded and uploaded again to be encrypted.
 
 ## Configuration
 

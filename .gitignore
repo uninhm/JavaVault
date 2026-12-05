@@ -29,10 +29,17 @@ replay_pid*
 # VS Code
 .vscode/
 
-# Project runtime
+# Local runtime data, credentials, and generated TLS keys
 keys/
 vaults/
 runtime/
 
-# Maven
+# Temporary files created during local development and file transfers
+*.tmp
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+
+# Maven build output and generated classpath files
 target/

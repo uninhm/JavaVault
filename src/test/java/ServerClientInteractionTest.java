@@ -1,5 +1,6 @@
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -27,6 +28,7 @@ class ServerClientInteractionTest {
     /** Starts a local server and verifies authentication, upload, list, download, and delete. */
     @Test
     void serverAndClientAuthenticateAndManageFile() throws Exception {
+        Files.createDirectories(Path.of(AppConfig.vaultsDir()));
         // Create the temporary demo credential used by this interaction test.
         Authenticator authenticator = new Authenticator();
         if (authenticator.isUsernameAvailable(TEST_USERNAME)) {
@@ -59,6 +61,10 @@ class ServerClientInteractionTest {
                 Path source = Path.of("src", "test", "resources", TEST_FILE_NAME);
                 byte[] content = Files.readAllBytes(source);
                 assertEquals(ErrorCode.SUCCESS, client.sendFile(source.toString()));
+                Path storedFile = Path.of(AppConfig.vaultsDir())
+                        .resolve(TEST_USERNAME)
+                        .resolve(TEST_FILE_NAME);
+                assertTrue(FileEncryption.hasEncryptionHeader(storedFile));
 
                 // List files in the vault
                 Result<List<String>> files = client.listFiles();
