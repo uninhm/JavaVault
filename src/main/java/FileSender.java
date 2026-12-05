@@ -2,8 +2,6 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.net.Socket;
-import java.nio.file.Path;
 
 class FileSender {
     private final DataOutputStream out;
@@ -39,14 +37,5 @@ class FileSender {
         } catch(IOException e){
             System.out.println("Error sending file packet : "+ e);
         }
-    }
-
-    public static void main(String[] args) throws IOException {
-        File file = Path.of("src", "test", "resources", "test.txt").toFile();
-        Socket client = new Socket("localhost", 5555);
-        System.out.println("Connexion established");
-        DataOutputStream out = new DataOutputStream(client.getOutputStream());
-        FileSender sender = new FileSender(out);
-        sender.send(file);
     }
 }

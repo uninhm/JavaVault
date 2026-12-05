@@ -1,8 +1,6 @@
 import java.io.DataInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.nio.file.Path;
 
 class FileReceiver {
@@ -43,17 +41,6 @@ class FileReceiver {
         } catch (IOException e) {
             System.out.println("Error receiving file packet : " + e); 
         }
-    }
-
-    public static void main(String[] args) throws IOException {
-        ServerSocket server = new ServerSocket(5555);
-        System.out.println("Waiting for client connexion...");
-		Socket client = server.accept();
-        System.out.println("Connexion established");
-
-        DataInputStream in = new DataInputStream(client.getInputStream());
-        FileReceiver receiver = new FileReceiver(in);
-        receiver.receive(Path.of("src", "test", "resources", "testReceive"));
     }
 }
 
