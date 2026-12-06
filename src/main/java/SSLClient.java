@@ -338,6 +338,87 @@ public class SSLClient implements AutoCloseable {
     }
 
     /**
+     * Shares an encrypted file by wrapping its file key for the recipient and asking
+     * the server to copy the ciphertext into that user's vault.
+     */
+    public ErrorCode shareFile(String fileName, String recipientUsername) throws java.io.IOException {
+        if (userPrivateKey == null || authenticatedUsername == null) {
+            return ErrorCode.NOT_AUTHENTICATED;
+        }
+        if (fileName == null || recipientUsername == null || recipientUsername.isBlank()) {
+            return ErrorCode.INVALID_OPERATION;
+        }
+
+        out.writeInt(OperationCode.GET_FILE_WRAPPED_KEY.getCode());
+        out.writeUTF(fileName);
+        out.flush();
+        ErrorCode reply = ErrorCode.fromCode(in.readInt());
+        if (reply != ErrorCode.SUCCESS) {
+            return reply;
+        }
+        int ownerWrappedKeyLength = in.readInt();
+        if (ownerWrappedKeyLength != FileEncryption.RSA_WRAPPED_KEY_BYTES) {
+            throw new java.io.IOException("Server returned an invalid wrapped file key");
+        }
+
+        byte[] ownerWrappedKey = new byte[ownerWrappedKeyLength];
+        byte[] recipientPublicKeyBytes = null;
+        byte[] recipientWrappedKey = null;
+        try {
+            in.readFully(ownerWrappedKey);
+            SecretKey fileKey;
+            try {
+                fileKey = FileEncryption.unwrapFileKey(ownerWrappedKey, userPrivateKey);
+            } catch (GeneralSecurityException exception) {
+                throw new java.io.IOException("Could not unwrap the file encryption key", exception);
+            }
+
+            out.writeInt(OperationCode.GET_USER_PUBLIC_KEY.getCode());
+            out.writeUTF(recipientUsername);
+            out.flush();
+            reply = ErrorCode.fromCode(in.readInt());
+            if (reply != ErrorCode.SUCCESS) {
+                return reply;
+            }
+            int publicKeyLength = in.readInt();
+            if (publicKeyLength <= 0 || publicKeyLength > 4096) {
+                throw new java.io.IOException("Server returned an invalid recipient public key");
+            }
+            recipientPublicKeyBytes = new byte[publicKeyLength];
+            in.readFully(recipientPublicKeyBytes);
+
+            PublicKey recipientPublicKey;
+            try {
+                recipientPublicKey = KeyFactory.getInstance("RSA").generatePublic(
+                        new X509EncodedKeySpec(recipientPublicKeyBytes));
+            } catch (GeneralSecurityException exception) {
+                throw new java.io.IOException("Could not load the recipient's public key", exception);
+            }
+            try {
+                recipientWrappedKey = FileEncryption.wrapFileKey(fileKey, recipientPublicKey);
+            } catch (GeneralSecurityException exception) {
+                throw new java.io.IOException("Could not protect the file key for the recipient", exception);
+            }
+
+            out.writeInt(OperationCode.SHARE_FILE.getCode());
+            out.writeUTF(fileName);
+            out.writeUTF(recipientUsername);
+            out.writeInt(recipientWrappedKey.length);
+            out.write(recipientWrappedKey);
+            out.flush();
+            return ErrorCode.fromCode(in.readInt());
+        } finally {
+            java.util.Arrays.fill(ownerWrappedKey, (byte) 0);
+            if (recipientPublicKeyBytes != null) {
+                java.util.Arrays.fill(recipientPublicKeyBytes, (byte) 0);
+            }
+            if (recipientWrappedKey != null) {
+                java.util.Arrays.fill(recipientWrappedKey, (byte) 0);
+            }
+        }
+    }
+
+    /**
      * Exports the account name and byte-for-byte copies of encrypted vault files.
      *
      * @param archivePath destination ZIP file

@@ -11,7 +11,10 @@ public enum OperationCode {
     GET_PASSWORD_RESET_QUESTION(9),
     RESET_PASSWORD(10),
     SAVE_PUBLIC_KEY(11),
-    GET_PUBLIC_KEY(12);
+    GET_PUBLIC_KEY(12),
+    GET_USER_PUBLIC_KEY(13),
+    SHARE_FILE(14),
+    GET_FILE_WRAPPED_KEY(15);
 
     private final int code;
 

@@ -11,7 +11,7 @@ The client and the server communicate over TLS 1.3. The server handles each clie
 - TLS 1.3 client/server communication, PKCS12 server keystore and client truststore, endpoint hostname verification
 - Account creation with unique usernames and a password policy (12+ characters, upper case, lower case, digit, special character)
 - Password storage with salted PBKDF2-HMAC-SHA-256 (600,000 iterations); account lockout for five consecutive failed attempts (5 minutes)
-- Operations: upload (`put`), list, download (`get`), delete
+- Operations: upload (`put`), list, download (`get`), delete, and share encrypted files with another account
 - Client-side AES-192-GCM encryption before upload, with a random independent key for every file and authenticated decryption after download
 - One vault directory per user, with a per-file size limit and a per-account storage quota
 - Multi-client server: one thread per connection, with locks per vault, per database and for the log
@@ -21,8 +21,6 @@ The client and the server communicate over TLS 1.3. The server handles each clie
 - Append-only audit log of operations, without passwords or file contents
 - Swing graphical client (background `SwingWorker` tasks, progress bar, storage usage display)
 - JUnit 5 test suite
-
-Not implemented: sharing files between users.
 
 ## Requirements
 
@@ -108,6 +106,7 @@ The tests exercise client and server in one process over plain sockets; they do 
 | **Forgot your password ?** | Start the password recovery procedure (log out first) |
 | **Upload** | Choose a local file; it is encrypted, then sent |
 | **Download** | Download the selected file into a chosen folder and decrypt it |
+| **Share** | Copy the selected encrypted file into another user's Vault |
 | **Delete** | Delete the selected file after confirmation |
 | **Refresh** | Reload the file list and the storage usage |
 | **Change Password** | Re-encrypt each file with a new random key and wrap it with the new password-derived account key |
@@ -161,6 +160,9 @@ Values are written with `DataOutputStream` / `DataInputStream` over the TLS sock
 | 10 | Reset password | UTF username, `int` question id, UTF answer, UTF new password | error code; if successful: `int` file count, file packets; the client replies with a `boolean` (archive saved); the server sends a final error code |
 | 11 | Save public key | UTF username, `int` public-key length, DER public key | error code |
 | 12 | Get public key | none | error code, `int` length (`-1` if none), DER public key |
+| 13 | Get another user's public key | UTF username | error code, then `int` length and DER public key if successful |
+| 14 | Share file | UTF file name, UTF recipient username, `int` wrapped-key length, recipient-wrapped file key | error code |
+| 15 | Get file wrapped key | UTF file name | error code, `int` length, owner-wrapped file key |
 
 All operations except 0, 5, 9 and 10 answer `NOT_AUTHENTICATED` when the connection has no authenticated session.
 
@@ -184,8 +186,9 @@ Error codes:
 | 3 | File already exists | 11 | Storage quota exceeded |
 | 4 | Invalid operation | 12 | Account locked |
 | 5 | Internal server error | 13 | Password reset not configured |
-| 6 | Not authenticated | 999 | Unknown error |
-| 7 | Weak password | | |
+| 6 | Not authenticated | 14 | User not found |
+| 7 | Weak password | 15 | Public key not found |
+| | | 999 | Unknown error |
 
 ## Encryption
 
@@ -197,7 +200,7 @@ Files are encrypted by the client with AES-192 in GCM mode (`AES/GCM/NoPadding`)
 
 Each account has a randomly generated RSA-2048 public/private key pair. The private key is stored only in the client's local PKCS12 key store under `~/.javavault/keys/` and protected by the account password. It is never sent to the server. The DER-encoded public key is stored in the server's SQLite `users.public_key` column.
 
-Every uploaded file gets a newly generated random AES-192 key and 96-bit nonce. The client encrypts the file with that random key and wraps the AES key with the account RSA public key using `RSA/ECB/OAEPWithSHA-256AndMGF1Padding`. The RSA-wrapped file key is stored in the server's SQLite `file_keys` table, keyed by username and file name. The server receives neither plaintext file keys nor the user's private key.
+Every uploaded file gets a newly generated random AES-192 key and 96-bit nonce. The client encrypts the file with that random key and wraps the AES key with the account RSA public key using `RSA/ECB/OAEPWithSHA-256AndMGF1Padding`. The RSA-wrapped file key is stored in the server's SQLite `file_keys` table, keyed by username and file name. To share, the owner's client unwraps that key locally, wraps it with the recipient's public key, and sends the new envelope to the server. The server copies the encrypted file into the recipient's vault and stores the recipient-wrapped envelope under that user's file key. The server receives neither plaintext file keys nor either user's private key.
 
 On download, the server sends the file ciphertext and its RSA-wrapped file key. The client loads the private key locally and unwraps the file key, then decrypts the file into a temporary file. The temporary file is moved to its final name only after the GCM tag has been verified; modified ciphertext is rejected and leaves no plaintext behind.
 
@@ -265,12 +268,12 @@ What it does not guarantee:
 - **File names and sizes are visible** to the server, and the GCM tag does not cover the file name, so a hostile server could swap or roll back files undetected.
 - **A weak password weakens local private-key protection**: it protects the client-side PKCS12 key store, but it does not allow the server to unwrap file keys.
 - **Password recovery relies on three fixed security questions** and, once completed, empties the server-side vault.
+- **Sharing creates an independent encrypted copy** in the recipient's vault, counts against their storage quota, and is not revoked if the owner later deletes their copy.
 - **No protection against resource exhaustion**: one thread per connection with no cap or idle timeout, open account creation, and an expensive password hash per login attempt.
 - **Development certificates**: the generated certificate is self-signed with the password `changeit`; replace the certificates and the passwords before any real use.
 
 ## Known limitations and ideas
 
-- Secure sharing of files between users is not implemented.
 - The GUI has no persisted settings (server host and port come from environment variables). A settings dialog could store non-sensitive preferences (host, port, last username, download folder) in a per-user directory such as `~/.config/JavaVaultGUI/`; credentials should never be saved in plain text.
 - Add cancellation for uploads and downloads, sorting and filtering of the file list, and reconnect controls.
 - Add automated tests for isolation between accounts, for operations without a session, and for the TLS handshake; add GUI tests.

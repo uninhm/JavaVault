@@ -63,6 +63,49 @@ class Vault {
     }
 
     /**
+     * Copies an encrypted file to another user's vault, enforcing the recipient's
+     * individual-file limit and storage quota.
+     */
+    void copyFileTo(Vault destination, String filename, long maximumFileSize, long storageQuota)
+            throws IOException {
+        if (destination == this) {
+            throw new IllegalArgumentException("A file cannot be shared with the same account");
+        }
+        Path sourceFile = getFilePath(filename);
+        Path destinationFile = destination.getFilePath(filename);
+        Object firstLock = path.toString().compareTo(destination.path.toString()) < 0
+                ? quotaLock : destination.quotaLock;
+        Object secondLock = firstLock == quotaLock ? destination.quotaLock : quotaLock;
+        synchronized (firstLock) {
+            synchronized (secondLock) {
+                if (!Files.isRegularFile(sourceFile)) {
+                    throw new java.nio.file.NoSuchFileException(sourceFile.toString());
+                }
+                long fileSize = Files.size(sourceFile);
+                if (fileSize > maximumFileSize) {
+                    throw new FileTooLargeException(fileSize, maximumFileSize);
+                }
+                long used = destination.getStorageUsageBytes();
+                if (fileSize > storageQuota - Math.min(storageQuota, used)) {
+                    throw new StorageQuotaExceededException(storageQuota);
+                }
+                try {
+                    Files.copy(sourceFile, destinationFile);
+                } catch (java.nio.file.FileAlreadyExistsException exception) {
+                    throw exception;
+                } catch (IOException exception) {
+                    try {
+                        Files.deleteIfExists(destinationFile);
+                    } catch (IOException cleanupFailure) {
+                        exception.addSuppressed(cleanupFailure);
+                    }
+                    throw exception;
+                }
+            }
+        }
+    }
+
+    /**
      * Receives a file only when the individual file limit and remaining
      * account quota both permit storing its complete packet.
      */

@@ -11,6 +11,8 @@ import java.nio.file.NoSuchFileException;
  * handler, and writes the corresponding result to the client response stream.
  */
 public class ClientHandler implements Runnable {
+    private static final Object FILE_SHARING_LOCK = new Object();
+
     Socket clientSocket;
     String username;
     Vault vault;
@@ -43,7 +45,22 @@ public class ClientHandler implements Runnable {
                     break;
                 }
 
-                if (username != null && vault != null && op != OperationCode.AUTHENTICATE.getCode()) {
+                if (op == OperationCode.SHARE_FILE.getCode()) {
+                    synchronized (FILE_SHARING_LOCK) {
+                        if (username != null && vault != null) {
+                            synchronized (vault.operationLock()) {
+                                invalidateStaleSession();
+                                dispatchOperation(op, in, out);
+                            }
+                        } else {
+                            if (username != null) {
+                                invalidateStaleSession();
+                            }
+                            dispatchOperation(op, in, out);
+                        }
+                    }
+                } else if (username != null && vault != null
+                        && op != OperationCode.AUTHENTICATE.getCode()) {
                     synchronized (vault.operationLock()) {
                         invalidateStaleSession();
                         dispatchOperation(op, in, out);
@@ -109,6 +126,9 @@ public class ClientHandler implements Runnable {
             case 10 -> handlePasswordReset(in, out);
             case 11 -> handleSavePublicKey(in, out);
             case 12 -> handleGetPublicKey(out);
+            case 13 -> handleGetUserPublicKey(in, out);
+            case 14 -> handleShareFile(in, out);
+            case 15 -> handleGetFileWrappedKey(in, out);
             default -> {
                 System.err.println("Unknown operation: " + operation);
                 handleUnknownOperation(in, out);
@@ -736,6 +756,174 @@ public class ClientHandler implements Runnable {
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         }
         out.flush();
+    }
+
+    /** Returns the registered RSA public key for another JavaVault user. */
+    void handleGetUserPublicKey(DataInputStream in, DataOutputStream out) throws IOException {
+        String targetUsername = in.readUTF();
+        if (username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        byte[] publicKey = null;
+        try {
+            Authenticator authenticator = new Authenticator();
+            if (authenticator.isUsernameAvailable(targetUsername)) {
+                out.writeInt(ErrorCode.USER_NOT_FOUND.getCode());
+            } else {
+                publicKey = authenticator.getPublicKey(targetUsername);
+                if (publicKey == null) {
+                    out.writeInt(ErrorCode.PUBLIC_KEY_NOT_FOUND.getCode());
+                } else {
+                    out.writeInt(ErrorCode.SUCCESS.getCode());
+                    out.writeInt(publicKey.length);
+                    out.write(publicKey);
+                }
+            }
+        } catch (IllegalArgumentException exception) {
+            out.writeInt(ErrorCode.INVALID_USERNAME.getCode());
+        } catch (IllegalStateException exception) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        } finally {
+            if (publicKey != null) {
+                java.util.Arrays.fill(publicKey, (byte) 0);
+            }
+        }
+        out.flush();
+    }
+
+    /**
+     * Copies the owner's encrypted file into a recipient's vault and stores the
+     * recipient-wrapped file key in the recipient's file-key table.
+     */
+    void handleShareFile(DataInputStream in, DataOutputStream out) throws IOException {
+        String fileName = in.readUTF();
+        String recipient = in.readUTF();
+        int wrappedKeyLength = in.readInt();
+        if (wrappedKeyLength != FileEncryption.RSA_WRAPPED_KEY_BYTES) {
+            if (wrappedKeyLength > 0 && wrappedKeyLength <= 4096) {
+                in.skipNBytes(wrappedKeyLength);
+            }
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+            out.flush();
+            return;
+        }
+        byte[] wrappedKey = new byte[wrappedKeyLength];
+        in.readFully(wrappedKey);
+
+        try {
+            if (username == null || vault == null) {
+                out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+                return;
+            }
+            if (username.equals(recipient)) {
+                out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+                return;
+            }
+
+            Authenticator authenticator = new Authenticator();
+            if (authenticator.isUsernameAvailable(recipient)) {
+                out.writeInt(ErrorCode.USER_NOT_FOUND.getCode());
+                return;
+            }
+            byte[] recipientPublicKey = authenticator.getPublicKey(recipient);
+            if (recipientPublicKey == null) {
+                out.writeInt(ErrorCode.PUBLIC_KEY_NOT_FOUND.getCode());
+                return;
+            }
+            java.util.Arrays.fill(recipientPublicKey, (byte) 0);
+
+            Vault ownerVault = vault;
+            if (!ownerVault.getFilePath(fileName).toFile().isFile()) {
+                out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
+                return;
+            }
+            Vault recipientVault = new Vault(recipient);
+            synchronized (recipientVault.operationLock()) {
+                invalidateStaleSession();
+                if (username == null || vault == null) {
+                    out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+                    return;
+                }
+                long maximumEncryptedSize = AppConfig.maxFileSizeBytes()
+                        + FileEncryption.ENVELOPE_OVERHEAD_BYTES;
+                ownerVault.copyFileTo(recipientVault, fileName, maximumEncryptedSize,
+                        AppConfig.maxVaultStorageBytes());
+                try {
+                    authenticator.saveWrappedFileKey(recipient, fileName, wrappedKey);
+                } catch (IllegalArgumentException | IllegalStateException exception) {
+                    try {
+                        recipientVault.delete(fileName);
+                    } catch (IOException rollbackFailure) {
+                        exception.addSuppressed(rollbackFailure);
+                        System.err.println("Could not remove incomplete shared file " + fileName
+                                + " from " + recipient + "'s Vault: " + rollbackFailure.getMessage());
+                    }
+                    throw exception;
+                }
+            }
+            audit("SHARE_FILE", ErrorCode.SUCCESS, recipient + ":" + fileName);
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (java.nio.file.NoSuchFileException exception) {
+            audit("SHARE_FILE", ErrorCode.FILE_NOT_FOUND, fileName);
+            out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
+        } catch (FileTooLargeException exception) {
+            audit("SHARE_FILE", ErrorCode.FILE_TOO_LARGE, fileName);
+            out.writeInt(ErrorCode.FILE_TOO_LARGE.getCode());
+        } catch (StorageQuotaExceededException exception) {
+            audit("SHARE_FILE", ErrorCode.STORAGE_QUOTA_EXCEEDED, recipient);
+            out.writeInt(ErrorCode.STORAGE_QUOTA_EXCEEDED.getCode());
+        } catch (java.nio.file.FileAlreadyExistsException exception) {
+            audit("SHARE_FILE", ErrorCode.FILE_ALREADY_EXISTS, fileName);
+            out.writeInt(ErrorCode.FILE_ALREADY_EXISTS.getCode());
+        } catch (IllegalArgumentException exception) {
+            audit("SHARE_FILE", ErrorCode.INVALID_OPERATION, fileName);
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+        } catch (IllegalStateException | IOException exception) {
+            audit("SHARE_FILE", ErrorCode.INTERNAL_SERVER_ERROR, fileName);
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        } finally {
+            java.util.Arrays.fill(wrappedKey, (byte) 0);
+            out.flush();
+        }
+    }
+
+    /** Returns an owner's wrapped key for one file to the authenticated owner. */
+    void handleGetFileWrappedKey(DataInputStream in, DataOutputStream out) throws IOException {
+        String fileName = in.readUTF();
+        if (username == null || vault == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+
+        byte[] wrappedKey = null;
+        try {
+            java.io.File file = vault.getFilePath(fileName).toFile();
+            if (!file.isFile()) {
+                out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
+            } else {
+                wrappedKey = new Authenticator().getWrappedFileKey(username, fileName);
+                if (wrappedKey == null) {
+                    out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
+                } else {
+                    out.writeInt(ErrorCode.SUCCESS.getCode());
+                    out.writeInt(wrappedKey.length);
+                    out.write(wrappedKey);
+                }
+            }
+        } catch (IllegalArgumentException exception) {
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+        } catch (IllegalStateException exception) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        } finally {
+            if (wrappedKey != null) {
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            }
+            out.flush();
+        }
     }
 
     private static boolean isSafeResetFile(String fileName) {

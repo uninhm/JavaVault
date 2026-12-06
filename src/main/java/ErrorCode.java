@@ -13,6 +13,8 @@ public enum ErrorCode {
     STORAGE_QUOTA_EXCEEDED(11),
     ACCOUNT_LOCKED(12),
     PASSWORD_RESET_NOT_CONFIGURED(13),
+    USER_NOT_FOUND(14),
+    PUBLIC_KEY_NOT_FOUND(15),
     UNKNOWN_ERROR(999);
 
     private final int code;

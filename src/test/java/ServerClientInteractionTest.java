@@ -14,6 +14,7 @@ import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -236,6 +237,98 @@ class ServerClientInteractionTest {
             }
 
             serverThread.join(5000);
+        }
+    }
+
+    @Test
+    void sharesEncryptedFileIntoRecipientVaultWithRecipientWrappedKey() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String ownerUsername = "share_o_" + suffix;
+        String recipientUsername = "share_r_" + suffix;
+        String password = "StrongSharingTest!123";
+        String previousUserHome = System.getProperty("user.home");
+        System.setProperty("user.home", tempDirectory.toString());
+
+        Path source = tempDirectory.resolve("shared.txt");
+        byte[] plaintext = "Confidential shared content".getBytes(
+                java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(source, plaintext);
+        Path ownerVault = Path.of(AppConfig.vaultsDir()).resolve(ownerUsername);
+        Path recipientVault = Path.of(AppConfig.vaultsDir()).resolve(recipientUsername);
+
+        try (ServerSocket server = new ServerSocket(0)) {
+            Thread serverThread = new Thread(() -> {
+                for (int connection = 0; connection < 2; connection++) {
+                    try {
+                        Socket accepted = server.accept();
+                        Thread handler = new Thread(() -> new ClientHandler(accepted).run());
+                        handler.setDaemon(true);
+                        handler.start();
+                    } catch (IOException exception) {
+                        throw new RuntimeException(exception);
+                    }
+                }
+            });
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            try (Socket ownerSocket = new Socket("localhost", server.getLocalPort());
+                 DataOutputStream ownerOut = new DataOutputStream(
+                         new BufferedOutputStream(ownerSocket.getOutputStream()));
+                 DataInputStream ownerIn = new DataInputStream(
+                         new BufferedInputStream(ownerSocket.getInputStream()));
+                 SSLClient owner = new SSLClient(ownerIn, ownerOut);
+                 Socket recipientSocket = new Socket("localhost", server.getLocalPort());
+                 DataOutputStream recipientOut = new DataOutputStream(
+                         new BufferedOutputStream(recipientSocket.getOutputStream()));
+                 DataInputStream recipientIn = new DataInputStream(
+                         new BufferedInputStream(recipientSocket.getInputStream()));
+                 SSLClient recipient = new SSLClient(recipientIn, recipientOut)) {
+                assertEquals(ErrorCode.SUCCESS, owner.createUser(ownerUsername, password,
+                        SecurityQuestions.MOTHER_MAIDEN_NAME, "owner answer one",
+                        SecurityQuestions.CHILDHOOD_FRIEND, "owner answer two"));
+                assertEquals(ErrorCode.SUCCESS, owner.authenticate(ownerUsername, password));
+                assertEquals(ErrorCode.SUCCESS, recipient.createUser(recipientUsername, password,
+                        SecurityQuestions.MOTHER_MAIDEN_NAME, "recipient answer one",
+                        SecurityQuestions.CHILDHOOD_FRIEND, "recipient answer two"));
+                assertEquals(ErrorCode.SUCCESS, recipient.authenticate(recipientUsername, password));
+                assertEquals(ErrorCode.SUCCESS, owner.sendFile(source.toString()));
+
+                Path originalCiphertext = ownerVault.resolve("shared.txt");
+                byte[] encryptedFile = Files.readAllBytes(originalCiphertext);
+                assertFalse(java.util.Arrays.equals(plaintext, encryptedFile));
+                assertEquals(ErrorCode.SUCCESS, owner.shareFile("shared.txt", recipientUsername));
+                assertEquals(ErrorCode.USER_NOT_FOUND,
+                        owner.shareFile("shared.txt", "missing-share-user"));
+                assertEquals(ErrorCode.FILE_ALREADY_EXISTS,
+                        owner.shareFile("shared.txt", recipientUsername));
+
+                Path copiedCiphertext = recipientVault.resolve("shared.txt");
+                assertArrayEquals(encryptedFile, Files.readAllBytes(copiedCiphertext));
+                Result<List<String>> recipientFiles = recipient.listFiles();
+                assertEquals(ErrorCode.SUCCESS, recipientFiles.errorCode());
+                assertEquals(List.of("shared.txt"), recipientFiles.data());
+
+                Path downloadDirectory = tempDirectory.resolve("recipient-download");
+                assertEquals(ErrorCode.SUCCESS,
+                        recipient.getFile("shared.txt", downloadDirectory.toString()));
+                assertArrayEquals(plaintext,
+                        Files.readAllBytes(downloadDirectory.resolve("shared.txt")));
+
+                assertEquals(ErrorCode.SUCCESS, recipient.deleteFile("shared.txt"));
+                assertTrue(Files.exists(originalCiphertext));
+            }
+            serverThread.join(5000);
+        } finally {
+            if (previousUserHome == null) {
+                System.clearProperty("user.home");
+            } else {
+                System.setProperty("user.home", previousUserHome);
+            }
+            Files.deleteIfExists(ownerVault.resolve("shared.txt"));
+            Files.deleteIfExists(ownerVault);
+            Files.deleteIfExists(recipientVault.resolve("shared.txt"));
+            Files.deleteIfExists(recipientVault);
         }
     }
 

@@ -44,6 +44,7 @@ public class SSLClientGUI extends JFrame {
     private final JButton resetPasswordButton = new JButton("Forgot your password ?");
     private final JButton uploadButton = new JButton("Upload");
     private final JButton downloadButton = new JButton("Download");
+    private final JButton shareButton = new JButton("Share");
     private final JButton deleteButton = new JButton("Delete");
     private final JButton refreshButton = new JButton("Refresh");
     private final JButton changePasswordButton = new JButton("Change Password");
@@ -100,6 +101,7 @@ public class SSLClientGUI extends JFrame {
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
         buttonPanel.add(uploadButton);
         buttonPanel.add(downloadButton);
+        buttonPanel.add(shareButton);
         buttonPanel.add(deleteButton);
         buttonPanel.add(refreshButton);
         buttonPanel.add(changePasswordButton);
@@ -132,6 +134,7 @@ public class SSLClientGUI extends JFrame {
         refreshButton.addActionListener(event -> refreshFiles());
         uploadButton.addActionListener(event -> uploadFile());
         downloadButton.addActionListener(event -> downloadFile());
+        shareButton.addActionListener(event -> shareFile());
         deleteButton.addActionListener(event -> deleteFile());
         changePasswordButton.addActionListener(event -> changePassword());
         exportDataButton.addActionListener(event -> exportData());
@@ -156,6 +159,7 @@ public class SSLClientGUI extends JFrame {
     private void setOperationsEnabled(boolean enabled) {
         uploadButton.setEnabled(enabled);
         downloadButton.setEnabled(enabled);
+        shareButton.setEnabled(enabled);
         deleteButton.setEnabled(enabled);
         refreshButton.setEnabled(enabled);
         changePasswordButton.setEnabled(enabled);
@@ -565,6 +569,60 @@ public class SSLClientGUI extends JFrame {
                     }
                 } catch (Exception exception) {
                     status("Delete failed: " + exceptionMessage(exception));
+                }
+            }
+        }.execute();
+    }
+
+    /** Shares the selected encrypted file with another registered JavaVault user. */
+    private void shareFile() {
+        if (client == null) {
+            return;
+        }
+        String fileName = fileList.getSelectedValue();
+        if (fileName == null) {
+            status("Select a file to share.");
+            return;
+        }
+
+        String recipient = JOptionPane.showInputDialog(this,
+                "Share \"" + fileName + "\" with username:",
+                "Share File", JOptionPane.PLAIN_MESSAGE);
+        if (recipient == null) {
+            return;
+        }
+        String recipientUsername = recipient.trim();
+        if (recipientUsername.isEmpty()) {
+            status("Enter the recipient's username.");
+            return;
+        }
+
+        setOperationsEnabled(false);
+        showProgress("Sharing " + fileName + "...");
+        status("Sharing " + fileName + "...");
+        new SwingWorker<ErrorCode, Void>() {
+            @Override
+            protected ErrorCode doInBackground() throws Exception {
+                return client.shareFile(fileName, recipientUsername);
+            }
+
+            @Override
+            protected void done() {
+                hideProgress();
+                setOperationsEnabled(true);
+                try {
+                    ErrorCode result = get();
+                    if (result == ErrorCode.SUCCESS) {
+                        status("Copied " + fileName + " to " + recipientUsername + "'s Vault.");
+                    } else if (result == ErrorCode.USER_NOT_FOUND) {
+                        status("Sharing failed: no account named " + recipientUsername + ".");
+                    } else if (result == ErrorCode.PUBLIC_KEY_NOT_FOUND) {
+                        status("Sharing failed: the recipient has no registered public key.");
+                    } else {
+                        status("Sharing failed: " + result);
+                    }
+                } catch (Exception exception) {
+                    status("Sharing failed: " + exceptionMessage(exception));
                 }
             }
         }.execute();
