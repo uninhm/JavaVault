@@ -34,6 +34,12 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 
+/**
+ * Client API for authenticating with a JavaVault server and managing encrypted vault files.
+ *
+ * <p>File encryption keys are wrapped and unwrapped on the client; the server receives
+ * encrypted files and wrapped key envelopes only.</p>
+ */
 public class SSLClient implements AutoCloseable {
     static final String TRUSTSTORE_TYPE = "PKCS12";
     static final String TLS_PROTOCOL = "TLSv1.3";
@@ -131,6 +137,12 @@ public class SSLClient implements AutoCloseable {
         return result;
     }
 
+    /**
+     * Retrieves the authenticated user's registered DER-encoded RSA public key.
+     *
+     * @return the encoded public key, or {@code null} if the user has not registered one
+     * @throws java.io.IOException if the request fails or the server returns an invalid response
+     */
     private byte[] getPublicKey() throws java.io.IOException {
         out.writeInt(OperationCode.GET_PUBLIC_KEY.getCode());
         out.flush();
@@ -150,6 +162,13 @@ public class SSLClient implements AutoCloseable {
         return publicKey;
     }
 
+    /**
+     * Registers the user's DER-encoded RSA public key with the server.
+     *
+     * @param username account name whose public key is being registered
+     * @param publicKey RSA public key to register
+     * @throws java.io.IOException if the request fails or the server rejects the key
+     */
     private void savePublicKey(String username, PublicKey publicKey) throws java.io.IOException {
         byte[] encoded = publicKey.getEncoded();
         out.writeInt(OperationCode.SAVE_PUBLIC_KEY.getCode());
@@ -162,6 +181,13 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Derives the local JCEKS store password from the account name.
+     *
+     * @param username account name used to derive the local store password
+     * @return the derived password characters; the caller must clear the returned array
+     * @throws java.io.IOException if the username is missing or the digest cannot be computed
+     */
     private static char[] privateKeyStorePassword(String username) throws java.io.IOException {
         if (username == null || username.isBlank()) {
             throw new java.io.IOException("Username is required");
@@ -182,6 +208,13 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Creates the local key directory if needed and resolves the account's key-store path.
+     *
+     * @param username account name used in the key-store filename
+     * @return path to the account's local key store
+     * @throws java.io.IOException if the username is missing or the directory cannot be created
+     */
     private static Path privateKeyStorePath(String username) throws java.io.IOException {
         if (username == null || username.isBlank()) {
             throw new java.io.IOException("Username is required");
@@ -191,6 +224,15 @@ public class SSLClient implements AutoCloseable {
         return directory.resolve(username + ".jceks");
     }
 
+    /**
+     * Stores an RSA private key in the account's local JCEKS key store.
+     *
+     * @param username account name associated with the key store
+     * @param password account password associated with the account; the local store password
+     *        is derived from the username
+     * @param privateKey RSA private key to persist locally
+     * @throws java.io.IOException if the key store cannot be created or written
+     */
     private static void savePrivateKey(String username, String password, PrivateKey privateKey)
             throws java.io.IOException {
         Path keyStorePath = privateKeyStorePath(username);
@@ -212,6 +254,15 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Loads and reconstructs the account's RSA private key from its local JCEKS key store.
+     *
+     * @param username account name associated with the key store
+     * @param password account password associated with the account; the local store password
+     *        is derived from the username
+     * @return the reconstructed RSA private key
+     * @throws java.io.IOException if the key store is missing, invalid, or cannot be read
+     */
     private static PrivateKey loadPrivateKey(String username, String password)
             throws java.io.IOException {
         Path keyStorePath = privateKeyStorePath(username);
@@ -338,8 +389,22 @@ public class SSLClient implements AutoCloseable {
     }
 
     /**
-     * Shares an encrypted file by wrapping its file key for the recipient and asking
-     * the server to copy the ciphertext into that user's vault.
+     * Shares an encrypted file by unwrapping its file key locally, wrapping it with
+     * the recipient's public key, and asking the server to copy the ciphertext into
+     * that user's vault. The plaintext file key is never sent to the server.
+     *
+     * @apiNote The copy is independent of the original, counts against the
+     *          recipient's storage quota, and is not removed when the original is deleted.
+     * @param fileName name of the file in the authenticated user's vault
+     * @param recipientUsername registered account that will receive the copy
+     * @return the server result: {@link ErrorCode#SUCCESS} if copied, or an error
+     *         such as {@link ErrorCode#NOT_AUTHENTICATED},
+     *         {@link ErrorCode#FILE_NOT_FOUND}, {@link ErrorCode#USER_NOT_FOUND},
+     *         {@link ErrorCode#PUBLIC_KEY_NOT_FOUND},
+     *         {@link ErrorCode#FILE_ALREADY_EXISTS}, or
+     *         {@link ErrorCode#STORAGE_QUOTA_EXCEEDED}
+     * @throws java.io.IOException if network communication fails or the owner's
+     *         wrapped file key or recipient's public key cannot be processed
      */
     public ErrorCode shareFile(String fileName, String recipientUsername) throws java.io.IOException {
         if (userPrivateKey == null || authenticatedUsername == null) {
@@ -455,7 +520,13 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
-    /** Requests one of the account's two configured password-recovery questions. */
+    /**
+     * Requests one of the account's configured password-recovery questions.
+     *
+     * @param username account name whose recovery question is requested
+     * @return the result and, on success, the selected question identifier
+     * @throws java.io.IOException if the request or response cannot be transferred
+     */
     public Result<Integer> getPasswordResetQuestion(String username) throws java.io.IOException {
         out.writeInt(OperationCode.GET_PASSWORD_RESET_QUESTION.getCode());
         out.writeUTF(username);
@@ -467,7 +538,16 @@ public class SSLClient implements AutoCloseable {
     }
 
     /**
-     * Resets a password, saves a local encrypted-data export, and only then clears the server Vault.
+     * Resets an account password after receiving and saving an encrypted export of its vault.
+     * The server clears the vault only after the client confirms that the archive was saved.
+     *
+     * @param username account name whose password is being reset
+     * @param questionId configured recovery-question identifier
+     * @param answer answer to the selected recovery question
+     * @param newPassword replacement account password
+     * @param archivePath destination path for the encrypted vault export
+     * @return the password-reset result
+     * @throws java.io.IOException if communication or archive creation fails
      */
     public ErrorCode resetPassword(String username, int questionId, String answer,
             String newPassword, Path archivePath) throws java.io.IOException {
@@ -518,6 +598,16 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Writes an encrypted-data export ZIP through a temporary file and atomically replaces
+     * the requested destination when possible.
+     *
+     * @param archivePath destination ZIP path
+     * @param username account name to include in the archive
+     * @param fileNames vault filenames to include
+     * @param sourceDirectory directory containing the transferred encrypted files
+     * @throws java.io.IOException if an entry cannot be written or the archive cannot be moved
+     */
     private static void writeExportArchive(Path archivePath, String username, List<String> fileNames,
             Path sourceDirectory) throws java.io.IOException {
         Path destination = archivePath.toAbsolutePath().normalize();
@@ -550,6 +640,13 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Requests one named file from the authenticated user's vault.
+     *
+     * @param fileName vault filename to request
+     * @return the server's response code
+     * @throws java.io.IOException if the request or response cannot be transferred
+     */
     private ErrorCode requestFile(String fileName) throws java.io.IOException {
         out.writeInt(OperationCode.GET_FILE.getCode());
         out.writeUTF(fileName);
@@ -557,6 +654,14 @@ public class SSLClient implements AutoCloseable {
         return ErrorCode.fromCode(in.readInt());
     }
 
+    /**
+     * Reads a wrapped file key and encrypted file packet, then unwraps the key locally.
+     *
+     * @param expectedFileName filename expected in the received packet
+     * @param destinationDirectory directory where the encrypted packet is stored
+     * @return the received ciphertext path and its unwrapped file key
+     * @throws java.io.IOException if the envelope, file packet, or returned filename is invalid
+     */
     private ReceivedEncryptedFile receiveEncryptedFile(String expectedFileName, Path destinationDirectory)
             throws java.io.IOException {
         int wrappedKeyLength = in.readInt();
@@ -586,6 +691,14 @@ public class SSLClient implements AutoCloseable {
                 destinationDirectory.resolve(receivedFileName), receivedFileKey);
     }
 
+    /**
+     * Writes one complete entry to an export ZIP.
+     *
+     * @param zip destination ZIP stream
+     * @param name entry name
+     * @param contents entry bytes
+     * @throws java.io.IOException if the ZIP entry cannot be written
+     */
     private static void writeZipEntry(ZipOutputStream zip, String name, byte[] contents)
             throws java.io.IOException {
         zip.putNextEntry(new ZipEntry(name));
@@ -593,6 +706,12 @@ public class SSLClient implements AutoCloseable {
         zip.closeEntry();
     }
 
+    /**
+     * Checks that a filename can safely be used as a single export-archive path component.
+     *
+     * @param fileName candidate vault filename
+     * @return {@code true} if the name is non-empty and contains no path separators or controls
+     */
     private static boolean isSafeExportFileName(String fileName) {
         return fileName != null && !fileName.isBlank()
                 && !fileName.equals(".") && !fileName.equals("..")
@@ -600,6 +719,12 @@ public class SSLClient implements AutoCloseable {
                 && fileName.chars().noneMatch(Character::isISOControl);
     }
 
+    /**
+     * Deletes the files in a temporary directory and then removes the directory itself.
+     *
+     * @param directory temporary directory to clean
+     * @throws java.io.IOException if its contents or the directory cannot be deleted
+     */
     private static void deleteDirectoryContents(Path directory) throws java.io.IOException {
         try (java.util.stream.Stream<Path> files = Files.list(directory)) {
             for (Path file : files.toList()) {
@@ -609,6 +734,13 @@ public class SSLClient implements AutoCloseable {
         Files.deleteIfExists(directory);
     }
 
+    /**
+     * Creates a temporary directory with owner-only permissions where supported.
+     *
+     * @param prefix prefix used for the generated directory name
+     * @return the created temporary directory
+     * @throws java.io.IOException if the directory cannot be created
+     */
     private static Path createPrivateTempDirectory(String prefix) throws java.io.IOException {
         try {
             return Files.createTempDirectory(prefix,
@@ -618,6 +750,11 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Returns the instructions embedded in an encrypted-data export archive.
+     *
+     * @return plaintext guide describing the archive and file-decryption format
+     */
     private static String decryptionGuide() {
         return """
                 JavaVault encrypted data export
@@ -692,7 +829,13 @@ public class SSLClient implements AutoCloseable {
         return ErrorCode.fromCode(in.readInt());
     }
 
-    /** Deletes a file from the authenticated user's vault. */
+    /**
+     * Deletes a file from the authenticated user's vault.
+     *
+     * @param fileName name of the vault file to delete
+     * @return the server's deletion result
+     * @throws java.io.IOException if the request or response cannot be transferred
+     */
     public ErrorCode deleteFile(String fileName) throws java.io.IOException {
         out.writeInt(OperationCode.DELETE_FILE.getCode());
         out.writeUTF(fileName);
@@ -700,7 +843,12 @@ public class SSLClient implements AutoCloseable {
         return ErrorCode.fromCode(in.readInt());
     }
 
-    /** Lists filenames in the authenticated user's vault. */
+    /**
+     * Lists filenames in the authenticated user's vault.
+     *
+     * @return the server result and, on success, the sorted filenames
+     * @throws java.io.IOException if the request or response cannot be transferred
+     */
     public Result<List<String>> listFiles() throws java.io.IOException {
         out.writeInt(OperationCode.LIST_FILES.getCode());
         out.flush();
@@ -718,7 +866,12 @@ public class SSLClient implements AutoCloseable {
         return new Result<>(reply, files);
     }
 
-    /** Retrieves the authenticated account's used storage and quota. */
+    /**
+     * Retrieves the authenticated account's used storage and configured quota.
+     *
+     * @return the server result and, on success, the storage usage
+     * @throws java.io.IOException if the request or response cannot be transferred
+     */
     public Result<StorageUsage> getStorageUsage() throws java.io.IOException {
         out.writeInt(OperationCode.GET_STORAGE_USAGE.getCode());
         out.flush();
@@ -731,11 +884,15 @@ public class SSLClient implements AutoCloseable {
     }
 
     /**
-     * Creates a new JavaVault account.
+     * Attempts to create an account without recovery questions.
+     *
+     * @apiNote Account creation requires two distinct recovery questions. Use the overload
+     *          that accepts both question identifiers and answers.
      *
      * @param username account name
      * @param password plaintext password
-     * @return server result code
+     * @return server result code, normally {@link ErrorCode#INVALID_OPERATION} because
+     *         this overload does not provide the required recovery questions
      * @throws java.io.IOException if network communication fails
      */
     public ErrorCode createUser(String username, String password) throws java.io.IOException {
@@ -744,6 +901,15 @@ public class SSLClient implements AutoCloseable {
 
     /**
      * Creates an account with two distinct security questions and their answers.
+     *
+     * @param username account name
+     * @param password initial account password
+     * @param firstQuestion identifier of the first recovery question
+     * @param firstAnswer answer to the first recovery question
+     * @param secondQuestion identifier of the second recovery question
+     * @param secondAnswer answer to the second recovery question
+     * @return the server's account-creation result
+     * @throws java.io.IOException if key generation or network communication fails
      */
     public ErrorCode createUser(String username, String password, int firstQuestion, String firstAnswer,
             int secondQuestion, String secondAnswer) throws java.io.IOException {
@@ -771,10 +937,20 @@ public class SSLClient implements AutoCloseable {
         return result;
     }
 
+    /**
+     * Holds a received ciphertext file and the locally unwrapped key needed to decrypt it.
+     *
+     * @param path path to the received encrypted file
+     * @param fileKey unwrapped AES file key
+     */
     private record ReceivedEncryptedFile(Path path, SecretKey fileKey) {
     }
 
-    /** Closes the connection streams and the underlying TLS socket, if present. */
+    /**
+     * Clears locally held session references and closes the client connection.
+     *
+     * @throws java.io.IOException if closing a stream or the TLS socket fails
+     */
     @Override
     public void close() throws java.io.IOException {
         fileEncryptionKey = null;
