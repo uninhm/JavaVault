@@ -6,21 +6,18 @@ Run these commands from the project root.
 
 ### 1. Requirements
 
-Use JDK 17 or newer and Maven 3.8 or newer.
+- JDK 17 or newer
+- Maven 3.8 or newer
+- `keytool` from the JDK
 
-```bash
-java -version
-mvn -version
-```
-
-If the terminal does not use JDK 17, select it for this terminal:
+If you have several java versions installed, select Java 17 for this session:
 
 ```bash
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64
 export PATH="$JAVA_HOME/bin:$PATH"
 ```
 
-The path may differ on another machine.
+The path may differ.
 
 ### 2. Create the test TLS certificates
 
@@ -94,11 +91,6 @@ The server listens with a TLS 1.3 socket and handles authentication and vault op
 - JUnit tests for vault and file transfer behavior
 - Structured operation and error codes
 
-## Requirements
-
-- JDK 17 or newer
-- Maven 3.8 or newer
-- `keytool` from the JDK
 
 ## Project structure
 
@@ -120,10 +112,6 @@ runtime/
 ├── keys/                 # Server keystore and client truststore
 └── vaults/               # Per-user vault directories
 ```
-
-## Build and test
-
-For setup, server, GUI, and test commands, use **Exact testing instructions** at the top of this README.
 
 ## TLS setup details
 
@@ -233,6 +221,8 @@ Password hashing parameters are implementation constants in `Authenticator.java`
 
 Short aliases such as `HOST`, `PORT`, and `KEYSTORE_PASSWORD` are also accepted for compatibility. The `JAVAVAULT_*` variables take precedence.
 
+## Additional improvements and known limitations
+
 ### GUI settings
 
 The Swing client could store its configuration in a user-specific directory, such as `~/.config/JavaVaultGUI/`, instead of requiring environment variables or rebuilding the application to change connection details.
@@ -251,19 +241,16 @@ A Settings menu could open a dialog for editing the server host and port, with v
 
 Credentials and passwords should not be stored in the settings file. If the GUI ever offers credential persistence, it should use an operating-system secure credential store rather than plain text.
 
-### Additional improvements (known limitations)
+### Miscellaneous
 
-- Replace prototype demo credentials with proper account creation and management
 - Improve TLS certificate setup and certificate-validation errors
-- Add file progress indicators and cancellation for uploads and downloads
+- Add cancellation for uploads and downloads
 - Improve list, sorting, filtering, and refresh behavior
 - Add reconnect and disconnect controls
 - Confirm destructive operations consistently and show operation history
-- Add automated GUI tests and improve integration-test isolation
-- Keep test vaults isolated from real runtime files
+- Add automated GUI tests
 - Add packaging for Linux, macOS, and Windows
 - Add logging with configurable verbosity
-- Improve protocol security, authentication, and authorization checks
 - Add documentation for each settings file and environment-variable precedence
 - Tests currently use the same runtime database and vault directories as normal application runs (`JAVAVAULT_DATABASE_PATH` and `JAVAVAULT_VAULTS_DIR`), so test data or credentials may affect real runtime data. Use separate environment variables or temporary directories before running tests in the future.
-- The operation number is sent as an integer (4 bytes) when 2 would suffice.
+- The operation number is sent as an int (4 bytes) when 2 bytes would suffice.
