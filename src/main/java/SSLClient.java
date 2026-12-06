@@ -13,6 +13,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.KeyStore;
 import java.security.GeneralSecurityException;
 
+import java.util.HexFormat;
 import java.util.List;
 import java.util.function.IntConsumer;
 import java.util.zip.ZipEntry;
@@ -195,14 +196,11 @@ public class SSLClient implements AutoCloseable {
         try {
             byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(("JavaVault local key " + username).getBytes(StandardCharsets.UTF_8));
-            char[] result = new char[digest.length * 2];
-            char[] hex = "0123456789abcdef".toCharArray();
-            for (int i = 0; i < digest.length; i++) {
-                result[i * 2] = hex[(digest[i] >>> 4) & 0xf];
-                result[i * 2 + 1] = hex[digest[i] & 0xf];
+            try {
+                return HexFormat.of().formatHex(digest).toCharArray();
+            } finally {
+                java.util.Arrays.fill(digest, (byte) 0);
             }
-            java.util.Arrays.fill(digest, (byte) 0);
-            return result;
         } catch (GeneralSecurityException exception) {
             throw new java.io.IOException("Could not derive the local key-store password", exception);
         }
