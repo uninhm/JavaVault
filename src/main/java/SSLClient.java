@@ -24,8 +24,10 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.KeyFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -151,7 +153,6 @@ public class SSLClient implements AutoCloseable {
     private void savePublicKey(String username, PublicKey publicKey) throws java.io.IOException {
         byte[] encoded = publicKey.getEncoded();
         out.writeInt(OperationCode.SAVE_PUBLIC_KEY.getCode());
-        out.writeUTF(username);
         out.writeInt(encoded.length);
         out.write(encoded);
         out.flush();
@@ -161,23 +162,44 @@ public class SSLClient implements AutoCloseable {
         }
     }
 
+    private static char[] privateKeyStorePassword(String username) throws java.io.IOException {
+        if (username == null || username.isBlank()) {
+            throw new java.io.IOException("Username is required");
+        }
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(("JavaVault local key " + username).getBytes(StandardCharsets.UTF_8));
+            char[] result = new char[digest.length * 2];
+            char[] hex = "0123456789abcdef".toCharArray();
+            for (int i = 0; i < digest.length; i++) {
+                result[i * 2] = hex[(digest[i] >>> 4) & 0xf];
+                result[i * 2 + 1] = hex[digest[i] & 0xf];
+            }
+            java.util.Arrays.fill(digest, (byte) 0);
+            return result;
+        } catch (GeneralSecurityException exception) {
+            throw new java.io.IOException("Could not derive the local key-store password", exception);
+        }
+    }
+
     private static Path privateKeyStorePath(String username) throws java.io.IOException {
         if (username == null || username.isBlank()) {
             throw new java.io.IOException("Username is required");
         }
         Path directory = Path.of(System.getProperty("user.home"), ".javavault", "keys");
         Files.createDirectories(directory);
-        return directory.resolve(username + ".p12");
+        return directory.resolve(username + ".jceks");
     }
 
     private static void savePrivateKey(String username, String password, PrivateKey privateKey)
             throws java.io.IOException {
         Path keyStorePath = privateKeyStorePath(username);
-        char[] passwordChars = password.toCharArray();
+        char[] passwordChars = privateKeyStorePassword(username);
         try {
-            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            KeyStore keyStore = KeyStore.getInstance("JCEKS");
             keyStore.load(null, passwordChars);
-            keyStore.setKeyEntry("private-key", privateKey, passwordChars, null);
+            SecretKey storedKey = new SecretKeySpec(privateKey.getEncoded(), "RAW");
+            keyStore.setKeyEntry("private-key", storedKey, passwordChars, null);
             try (java.io.OutputStream output = Files.newOutputStream(keyStorePath,
                     java.nio.file.StandardOpenOption.CREATE,
                     java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
@@ -193,16 +215,18 @@ public class SSLClient implements AutoCloseable {
     private static PrivateKey loadPrivateKey(String username, String password)
             throws java.io.IOException {
         Path keyStorePath = privateKeyStorePath(username);
-        char[] passwordChars = password.toCharArray();
+        char[] passwordChars = privateKeyStorePassword(username);
         try (java.io.InputStream input = Files.newInputStream(keyStorePath)) {
-            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            KeyStore keyStore = KeyStore.getInstance("JCEKS");
             keyStore.load(input, passwordChars);
             java.security.Key key = keyStore.getKey("private-key", passwordChars);
-            if (!(key instanceof PrivateKey privateKey)
-                    || !"RSA".equals(privateKey.getAlgorithm())) {
+            if (!(key instanceof SecretKey storedKey)
+                    || !"RAW".equals(storedKey.getFormat())
+                    || !"RAW".equals(storedKey.getAlgorithm())) {
                 throw new java.io.IOException("User private key is missing or invalid");
             }
-            return privateKey;
+            return KeyFactory.getInstance("RSA")
+                    .generatePrivate(new PKCS8EncodedKeySpec(storedKey.getEncoded()));
         } catch (java.nio.file.NoSuchFileException exception) {
             throw new java.io.IOException(
                     "The account private key is missing on this client", exception);
