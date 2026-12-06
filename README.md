@@ -1,190 +1,231 @@
 # JavaVault
 
-## Exact testing instructions
+JavaVault is a Maven-based Java client/server application for storing personal files in a digital vault. Several users can create an account, authenticate, then upload, list, download and delete their files. Files are encrypted on the client before they are sent: the server stores only encrypted bytes and the metadata it needs (file names and sizes).
 
-Run these commands from the project root.
+The client and the server communicate over TLS 1.3. The server handles each client in its own thread. A Swing graphical client is provided.
 
-### 1. Requirements
+> Project status: academic project (L3 Computer Science, INU Champollion, "Réseaux 3"). It is a prototype, not a production service. See [Security model and limitations](#security-model-and-limitations).
+
+## Features
+
+- TLS 1.3 client/server communication, PKCS12 server keystore and client truststore, endpoint hostname verification
+- Account creation with unique usernames and a password policy (12+ characters, upper case, lower case, digit, special character)
+- Password storage with salted PBKDF2-HMAC-SHA-256 (600,000 iterations); account lockout for five consecutive failed attempts (5 minutes)
+- Operations: upload (`put`), list, download (`get`), delete
+- Client-side AES-192-GCM encryption before upload, authenticated decryption after download (any modified byte makes decryption fail)
+- One vault directory per user, with a per-file size limit and a per-account storage quota
+- Multi-client server: one thread per connection, with locks per vault, per database and for the log
+- Password change that re-encrypts the whole vault on the client, with an atomic swap and rollback on the server
+- Password recovery with two security questions (see below)
+- Export of the encrypted vault to a ZIP archive
+- Append-only audit log of operations, without passwords or file contents
+- Swing graphical client (background `SwingWorker` tasks, progress bar, storage usage display)
+- JUnit 5 test suite
+
+Not implemented: sharing files between users.
+
+## Requirements
 
 - JDK 17 or newer
 - Maven 3.8 or newer
-- `keytool` from the JDK
+- `keytool` (shipped with the JDK)
 
-If you have several java versions installed, select Java 17 for this session:
+If several Java versions are installed, select Java 17+ for the session, for example:
 
 ```bash
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 export PATH="$JAVA_HOME/bin:$PATH"
 ```
 
-The path may differ.
+The path depends on your system.
 
-### 2. Create the test TLS certificates
+## Quick start
+
+Run all commands from the project root.
+
+### 1. Create the development TLS material and build
 
 ```bash
 bash setup_example_runtime.sh
 mvn compile dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
 ```
 
-In Windows PowerShell, run the script from the project root with:
+The script creates `runtime/keys/server.p12` (server key pair and self-signed certificate for `CN=localhost`), `runtime/keys/server.cer` and `runtime/keys/client_truststore.p12`. The development store passwords are `changeit`. The script uses plain `mkdir` and `keytool` calls, so delete `runtime/` first if you need to run it again.
+
+On Windows PowerShell, run the script contents in the current session, then return to the project root before building:
 
 ```powershell
 Invoke-Expression (Get-Content -Raw .\setup_example_runtime.sh)
-mvn compile dependency:build-classpath -Dmdep.outputFile=target/runtime.classpath
+Set-Location ..\..
+mvn compile dependency:build-classpath "-Dmdep.outputFile=target/runtime.classpath"
 ```
 
-This creates `runtime/keys/server.p12`, `runtime/keys/server.cer`, and `runtime/keys/client_truststore.p12`. The development TLS and test database passwords are `changeit`.
-
-### 3. Run the server
-
-In terminal 1:
+### 2. Start the server (terminal 1)
 
 ```bash
 java -cp "target/classes:$(cat target/runtime.classpath)" SSLServer
 ```
 
-Leave this terminal running. The server listens on `localhost:8443` by default.
+It listens on port `8443` by default and keeps running. On Windows, use `;` instead of `:` as the classpath separator.
 
-### 4. Run the graphical client
-
-In terminal 2:
+### 3. Start the graphical client (terminal 2)
 
 ```bash
 java -cp "target/classes:$(cat target/runtime.classpath)" SSLClientGUI
 ```
 
-Use **Create Account** to register the first account. Passwords require at least 12 characters, with uppercase, lowercase, digit, and special-character characters. Then enter the new username and password and select **Connect**.
+Click **Create Account**, enter a username, a password that satisfies the policy, and choose two different security questions with their answers. Then enter the username and password and click **Connect**.
 
-If the GUI appears too small on a high-DPI display:
+If the window is too small on a high-DPI display:
 
 ```bash
 java -Dsun.java2d.uiScale=2 -cp "target/classes:$(cat target/runtime.classpath)" SSLClientGUI
 ```
 
-### 5. Run the automated tests
-
-In terminal 3:
+### 4. Run the tests
 
 ```bash
 mvn test
 ```
 
-Tests currently share the runtime database and vault directories by default. Use separate `JAVAVAULT_DATABASE_PATH` and `JAVAVAULT_VAULTS_DIR` values when test isolation is required.
+By default the tests use the same database and vault directories as a normal run (`runtime/`). To keep test data separate from real data, point them elsewhere:
 
-JavaVault is a Maven-based Java prototype for storing and retrieving user files through a TLS-protected client/server connection.
+```bash
+JAVAVAULT_DATABASE_PATH=target/test-users.db \
+JAVAVAULT_VAULTS_DIR=target/test-vaults \
+JAVAVAULT_AUDIT_LOG_PATH=target/test-audit.log \
+mvn test
+```
 
-The server listens with a TLS 1.3 socket and handles authentication and vault operations. With the default configuration, vault contents are stored in separate directories under `runtime/vaults`, while test credentials and runtime certificates are kept under `runtime/keys/`.
+The tests exercise client and server in one process over plain sockets; they do not cover the TLS handshake.
 
-## Features
+## Using the graphical client
 
-- TLS 1.3 client/server communication
-- PKCS12 server keystore and client truststore
-- Endpoint hostname verification
-- Per-user vault directories
-- Account lockout for five consecutive failed password attempts (5-minute lockout)
-- Client-side AES-192-GCM encryption before upload and authenticated decryption after download
-- Password recovery using two account security questions
-- Server-side append-only audit log for client account and vault operations
-- Add, read, delete, and list file operations in the `Vault` API
-- Export account name and encrypted vault files to a password-recoverable ZIP archive
-- Chunked file sender and receiver utilities
-- JUnit tests for vault and file transfer behavior
-- Structured operation and error codes
-
+| Control | Action |
+|---|---|
+| **Connect** / **Log Out** | Open the TLS connection and authenticate / close it |
+| **Create Account** | Register with username, password and two security questions |
+| **Forgot your password ?** | Start the password recovery procedure (log out first) |
+| **Upload** | Choose a local file; it is encrypted, then sent |
+| **Download** | Download the selected file into a chosen folder and decrypt it |
+| **Delete** | Delete the selected file after confirmation |
+| **Refresh** | Reload the file list and the storage usage |
+| **Change Password** | Re-encrypt the whole vault with a key derived from the new password |
+| **Export Data** | Save the encrypted vault files in a ZIP archive |
 
 ## Project structure
 
 ```text
 src/main/java/
-├── SSLServer.java       # TLS server entry point
-├── SSLClient.java       # TLS client entry point
-├── ClientHandler.java   # Per-client operation handling
-├── Authenticator.java   # Authentication interface/prototype
-├── Vault.java           # User vault file operations
-├── FileSender.java      # Chunked file upload utility
-├── FileReceiver.java    # Chunked file download utility
-├── OperationCode.java   # Protocol operation codes
-├── ErrorCode.java       # Protocol error codes
-└── Result.java          # Operation result wrapper
+├── SSLServer.java                     # Server entry point (TLS 1.3, one thread per client)
+├── ClientHandler.java                 # Per-connection request handling and session state
+├── Authenticator.java                 # SQLite accounts, PBKDF2 hashing, lockout, recovery questions
+├── Vault.java                         # Per-user directory, quota, atomic re-key swap, crash recovery
+├── ClientOperationLog.java            # Append-only audit log
+├── SSLClient.java                     # Client library (TLS, encryption, one method per operation)
+├── SSLClientGUI.java                  # Swing interface
+├── FileEncryption.java                # Key derivation, AES-GCM encryption and decryption
+├── FileSender.java / FileReceiver.java# File packet transfer with size limits and SHA-256
+├── PasswordPolicy.java                # Password rules
+├── SecurityQuestions.java             # Fixed list of recovery questions
+├── AppConfig.java                     # Environment-based configuration
+├── OperationCode.java / ErrorCode.java# Protocol codes
+├── Result.java / StorageUsage.java / AuthenticationResult.java
+└── FileTooLargeException.java, FileIntegrityException.java, StorageQuotaExceededException.java
 
-src/test/java/            # JUnit tests
-runtime/
-├── keys/                 # Server keystore and client truststore
-└── vaults/               # Per-user vault directories
+src/test/java/                         # JUnit 5 tests
+setup_example_runtime.sh               # Creates the development TLS material
+runtime/                               # Created at run time (git-ignored)
+├── keys/                              # Keystore, certificate, truststore
+├── vaults/                            # One directory per user
+├── logs/client-operations.log         # Audit log
+└── users.db                           # SQLite account database
 ```
-
-## TLS setup details
-
-The setup script generates the development TLS files under `runtime/keys/`:
-
-```text
-runtime/keys/server.p12
-runtime/keys/server.cer
-runtime/keys/client_truststore.p12
-```
-
-These are development certificates. Replace them and the configured passwords before any real deployment.
 
 ## Wire protocol
 
-The server and client exchange Java `DataInputStream`/`DataOutputStream` values over the TLS socket.
+Values are written with `DataOutputStream` / `DataInputStream` over the TLS socket. The client sends an `int` operation code followed by the parameters; the server answers with an `int` error code (`0` is success), optionally followed by data. `UTF` below means `writeUTF` / `readUTF`.
 
-| Operation | Code | Payload |
-|---|---:|---|
-| Authenticate | 0 | UTF-8 username, UTF-8 password |
-| Send file | 1 | File name and AES-encrypted file packet |
-| Get file | 2 | UTF-8 file name; response includes an AES-encrypted file packet |
-| Delete file | 3 | Reserved for implementation |
-| List files | 4 | Reserved for implementation |
-| Create user | 5 | UTF-8 username, UTF-8 password |
-| Get storage usage | 6 | Returns used bytes and account quota |
-| Get wrapped file key | 7 | Returns the account's encrypted vault key |
-| Change password | 8 | Current/new password; client stages files encrypted with the new password-derived key |
+| Code | Operation | Request | Response |
+|---:|---|---|---|
+| 0 | Authenticate | UTF username, UTF password | error code |
+| 1 | Send file | file packet (encrypted content) | error code |
+| 2 | Get file | UTF file name | error code, then a file packet if successful |
+| 3 | Delete file | UTF file name | error code |
+| 4 | List files | none | error code, `int` count, count × UTF name |
+| 5 | Create user | UTF username, UTF password, `int` question 1, UTF answer 1, `int` question 2, UTF answer 2 | error code |
+| 6 | Get storage usage | none | error code, `long` used bytes, `long` quota bytes |
+| 7 | Get wrapped file key | none | error code, `int` length (`-1` if none), key envelope |
+| 8 | Change password | UTF current password, UTF new password | error code; if successful the client sends `int` file count and the re-encrypted file packets, and the server sends a final error code |
+| 9 | Get password reset question | UTF username | error code, then `int` question id if successful |
+| 10 | Reset password | UTF username, `int` question id, UTF answer, UTF new password | error code; if successful: `int` file count, file packets; the client replies with a `boolean` (archive saved); the server sends a final error code |
 
-Responses use integer values from `ErrorCode`:
+All operations except 0, 5, 9 and 10 answer `NOT_AUTHENTICATED` when the connection has no authenticated session.
 
-| Result | Code |
-|---|---:|
-| Success | 0 |
-| Authentication failed | 1 |
-| File not found | 2 |
-| File already exists | 3 |
-| Invalid operation | 4 |
-| Internal server error | 5 |
-| Not authenticated | 6 |
-| Weak password | 7 |
-| Username already exists | 8 |
-| Invalid username | 9 |
-| File too large | 10 |
-| Storage quota exceeded | 11 |
-| Account locked | 12 |
-| Unknown error | 999 |
+A **file packet** is:
 
-File packets encode their payload length as a 64-bit integer so files larger than 2 GiB can be represented.
+```text
+int   name length   (1 to 255)
+long  content length (64-bit, so files larger than 2 GiB are representable)
+byte  name          (UTF-8)
+byte  content       (the encrypted file)
+byte  SHA-256       (32 bytes, checksum of the content)
+```
 
-### File encryption
+Error codes:
 
-Files are encrypted by the client with AES-192 in GCM mode before they are sent. A fresh random 96-bit nonce is generated for each file, and the GCM authentication tag detects tampering. The server stores and returns the encrypted bytes without access to the encryption key.
+| Code | Name | Code | Name |
+|---:|---|---:|---|
+| 0 | Success | 8 | Username already exists |
+| 1 | Authentication failed | 9 | Invalid username |
+| 2 | File not found | 10 | File too large |
+| 3 | File already exists | 11 | Storage quota exceeded |
+| 4 | Invalid operation | 12 | Account locked |
+| 5 | Internal server error | 13 | Password reset not configured |
+| 6 | Not authenticated | 999 | Unknown error |
+| 7 | Weak password | | |
 
-The AES file key is derived locally from the account username and password using PBKDF2-HMAC-SHA-256 (600,000 iterations). When the user changes their password, the client decrypts each vault file locally and re-encrypts it using a new key derived from the new password. The server stages all replacement ciphertexts and swaps the vault only after every file is received and validated; it then updates the password hash. Failed transfers or credential updates leave the original vault intact, and interrupted swaps are recovered on the next successful login. The server never receives plaintext file contents or the AES key. Password changes require the current password.
+## Encryption
 
-### Password recovery
+Files are encrypted by the client with AES-192 in GCM mode (`AES/GCM/NoPadding`) before they are sent. Each file gets a fresh random 96-bit nonce and a 128-bit authentication tag. A stored file is:
 
-When creating an account, the user must choose two different security questions from the fixed list and provide an answer to each. Answers are normalized and stored as salted PBKDF2-HMAC-SHA-256 hashes, never as plaintext. A recovery attempt asks one of the two questions at random; five consecutive incorrect answers trigger a five-minute lockout. Accounts created before security questions were introduced do not have recovery questions configured and cannot use this recovery flow.
+```text
+"JVAES192" (8 bytes) | nonce (12 bytes) | ciphertext + GCM tag
+```
 
-Available questions:
+The key is derived locally from the account username and password with PBKDF2-HMAC-SHA-256 (600,000 iterations, 192 bits). The salt is the first 16 bytes of `SHA-256("JavaVault file key v1:" || username)`. The key itself is never sent to the server and never written to disk.
 
-- What is your mother's maiden name?
-- What was the name of your best childhood friend?
-- What was your favorite subject in the third year of the Computer Science degree at INU Champollion?
+On download, the file is decrypted into a temporary file that is moved to its final name only after the GCM tag has been verified; a modified file is rejected and leaves no plaintext behind.
 
-A successful recovery creates a ZIP containing the username, a guide, and byte-for-byte copies of the encrypted Vault files. The client saves the archive locally before confirming the reset to the server. Only after that confirmation does the server replace the account Vault with an empty one and update the password. The archive contains no password or AES key. Its files remain encrypted with the password in use before the reset; the new password will not decrypt them. If the previous password is forgotten, the encrypted files cannot be decrypted.
+Because the key depends on the password, changing the password makes the client download, decrypt and re-encrypt every file with the new key. The server stages the replacement files, checks that the file list is unchanged, then swaps the vault directory and updates the password hash together. If anything fails the original vault is restored, and an interrupted swap is recovered at the next successful login.
 
-The Vault's **Export Data** action creates a ZIP containing only `username.txt`, byte-for-byte copies of the encrypted Vault files under `files/`, and `DECRYPTION_GUIDE.txt`. It does not decrypt or re-encrypt the files, and contains no password or key. After a password change, the new password derives the key for the re-encrypted files. The guide explains how to derive the AES-192 key using the username-specific PBKDF2-HMAC-SHA-256 salt and 600,000 iterations, and how to decrypt the AES-GCM files.
+### Export
+
+**Export Data** creates a ZIP containing `username.txt`, byte-for-byte copies of the encrypted files under `files/`, and `DECRYPTION_GUIDE.txt`. It contains no password or key. The guide explains how to derive the key and decrypt the files.
+
+## Password recovery
+
+When creating an account, the user chooses two different security questions from a fixed list of three and answers them. Answers are normalized (NFKC, lower case) and stored as salted PBKDF2 hashes.
+
+To recover an account, the client asks for one of the two questions (chosen at random). Five consecutive wrong answers lock the recovery procedure for five minutes. After a correct answer:
+
+1. The server sends the encrypted vault files and the client saves them in a local ZIP archive.
+2. Only after the client confirms that the archive is saved does the server replace the vault with an empty one and set the new password.
+
+The archive stays encrypted with the password in use **before** the reset. If that password is forgotten, the files cannot be decrypted. Accounts created before security questions existed cannot use this procedure.
+
+## Concurrency
+
+`SSLServer` accepts connections in a loop and starts one `Thread` per client running a `ClientHandler`. A handler owns its session state. Shared resources are protected explicitly:
+
+- vault contents and quota: one lock object per vault directory (`Vault.operationLock()`), so two sessions of one account are serialized and two accounts never block each other
+- login and recovery counters: one lock per database in `Authenticator`
+- audit log: a single write lock in `ClientOperationLog`
+- SQLite: a connection is opened and closed for each operation and never shared between threads
 
 ## Configuration
 
-Runtime settings are read from environment variables. Defaults are provided for local development, but secrets should be overridden outside development.
+Settings are read from environment variables. Defaults suit local development; override the secrets elsewhere.
 
 | Variable | Default | Used by |
 |---|---|---|
@@ -194,63 +235,44 @@ Runtime settings are read from environment variables. Defaults are provided for 
 | `JAVAVAULT_KEYSTORE_PASSWORD` | `changeit` | Server |
 | `JAVAVAULT_TRUSTSTORE_PATH` | `runtime/keys/client_truststore.p12` | Client |
 | `JAVAVAULT_TRUSTSTORE_PASSWORD` | `changeit` | Client |
-| `JAVAVAULT_DATABASE_PATH` | `runtime/users.db` | Authenticator |
-| `JAVAVAULT_VAULTS_DIR` | `runtime/vaults` | Vault |
-| `JAVAVAULT_AUDIT_LOG_PATH` | `runtime/logs/client-operations.log` | Server audit log |
-| `JAVAVAULT_MAX_FILE_SIZE_BYTES` | `2000000000` (2 GB) | Client and server upload limit |
-| `JAVAVAULT_MAX_VAULT_STORAGE_BYTES` | `15000000000` (15 GB) | Per-account vault storage quota |
+| `JAVAVAULT_DATABASE_PATH` | `runtime/users.db` | Server (accounts) |
+| `JAVAVAULT_VAULTS_DIR` | `runtime/vaults` | Server (vaults) |
+| `JAVAVAULT_AUDIT_LOG_PATH` | `runtime/logs/client-operations.log` | Server (audit log) |
+| `JAVAVAULT_MAX_FILE_SIZE_BYTES` | `2000000000` (2 GB) | Client and server |
+| `JAVAVAULT_MAX_VAULT_STORAGE_BYTES` | `15000000000` (15 GB) | Server (per-account quota) |
 
-`MAX_FILE_SIZE_BYTES` is also accepted as an alias. Uploads larger than the configured maximum are rejected by the client before transfer and independently by the server while receiving files.
+Short aliases without the `JAVAVAULT_` prefix (`HOST`, `PORT`, `KEYSTORE_PASSWORD`, `MAX_FILE_SIZE_BYTES`, `MAX_VAULT_STORAGE_BYTES`, `AUDIT_LOG_PATH`, ...) are also accepted; the `JAVAVAULT_*` variables take precedence.
 
-`MAX_VAULT_STORAGE_BYTES` is accepted as an alias for the storage quota. The server counts actual stored bytes, including encryption metadata, and rejects uploads that exceed the account quota. The Vault page displays used storage, percentage, and remaining storage, updating after uploads and deletions.
+The file size limit applies to the plaintext. The client rejects larger files before sending, and the server independently rejects oversized packets while receiving. The quota counts the actual bytes stored, including the encryption envelope, and is shown in the GUI.
 
-The server appends one tab-separated audit record per client operation. Each record contains a UTC timestamp, account (when known), operation, result, and non-sensitive details such as a filename or storage totals. Passwords and file contents are never logged. The default file is `runtime/logs/client-operations.log`; set `JAVAVAULT_AUDIT_LOG_PATH` (or `AUDIT_LOG_PATH`) to store it elsewhere. Read the log from the server with `tail -f runtime/logs/client-operations.log`.
+TLS and hashing parameters are constants in the code, not settings: TLS `TLSv1.3`, PKCS12 stores, PBKDF2 with 600,000 iterations, 16-byte salts, 32-byte hashes (`Authenticator`).
 
-TLS and store algorithm parameters are implementation constants and are not environment settings:
+### Audit log
 
-- TLS protocol: `TLSv1.3`
-- Server keystore type: `PKCS12`
-- Client truststore type: `PKCS12`
+The server appends one tab-separated line per operation: UTC timestamp, account (when known), operation, result and a non-sensitive detail (file name, counters). Control characters are replaced by spaces. Passwords, security answers and file contents are never logged. Follow it with `tail -f runtime/logs/client-operations.log`.
 
-Password hashing parameters are implementation constants in `Authenticator.java`:
+## Security model and limitations
 
-- Algorithm: `PBKDF2WithHmacSHA256`
-- Iterations: `600000`
-- Salt size: `16` bytes
-- Hash size: `32` bytes
+What the design protects against: eavesdropping on the network (TLS with a pinned certificate and hostname check), theft of the server's disk or database (files are ciphertext, passwords and recovery answers are hashed), tampering with stored files (GCM tag), and brute-forcing logins (lockout).
 
-Short aliases such as `HOST`, `PORT`, and `KEYSTORE_PASSWORD` are also accepted for compatibility. The `JAVAVAULT_*` variables take precedence.
+What it does not guarantee:
 
-## Additional improvements and known limitations
+- **The server is trusted with the password.** The password is sent to the server (inside TLS) for authentication, and the file key is derived from that same password with a public procedure. A malicious or compromised *running* server could therefore compute the key. Protection is against stolen storage, not against an actively hostile server. Deriving two independent keys (one for authentication, one for encryption) would address this.
+- **File names and sizes are visible** to the server, and the GCM tag does not cover the file name, so a hostile server could swap or roll back files undetected.
+- **A weak password weakens everything**: it protects both the account and the encryption key, and a forgotten password makes the files unrecoverable.
+- **Password recovery relies on three fixed security questions** and, once completed, empties the server-side vault.
+- **No protection against resource exhaustion**: one thread per connection with no cap or idle timeout, open account creation, and an expensive password hash per login attempt.
+- **Development certificates**: the generated certificate is self-signed with the password `changeit`; replace the certificates and the passwords before any real use.
 
-### GUI settings
+## Known limitations and ideas
 
-The Swing client could store its configuration in a user-specific directory, such as `~/.config/JavaVaultGUI/`, instead of requiring environment variables or rebuilding the application to change connection details.
+- Secure sharing of files between users is not implemented.
+- The GUI has no persisted settings (server host and port come from environment variables). A settings dialog could store non-sensitive preferences (host, port, last username, download folder) in a per-user directory such as `~/.config/JavaVaultGUI/`; credentials should never be saved in plain text.
+- Add cancellation for uploads and downloads, sorting and filtering of the file list, and reconnect controls.
+- Add automated tests for isolation between accounts, for operations without a session, and for the TLS handshake; add GUI tests.
+- Add packaging for Linux, macOS and Windows, and configurable log verbosity.
+- The operation code is sent as a 4-byte `int` where 2 bytes would suffice.
 
-Suggested settings include:
+## License
 
-- Server host name or IP address
-- Server port
-- Last successfully used username
-- Preferred download directory
-- Window size and position
-- TLS trust-store and password locations
-- Whether to remember non-sensitive preferences between launches
-
-A Settings menu could open a dialog for editing the server host and port, with validation and a save/reset-to-defaults action. Saved settings could be loaded at startup and used by `SSLClient`; environment variables should continue to override or serve as defaults for headless and deployment use.
-
-Credentials and passwords should not be stored in the settings file. If the GUI ever offers credential persistence, it should use an operating-system secure credential store rather than plain text.
-
-### Miscellaneous
-
-- Improve TLS certificate setup and certificate-validation errors
-- Add cancellation for uploads and downloads
-- Improve list, sorting, filtering, and refresh behavior
-- Add reconnect and disconnect controls
-- Confirm destructive operations consistently and show operation history
-- Add automated GUI tests
-- Add packaging for Linux, macOS, and Windows
-- Add logging with configurable verbosity
-- Add documentation for each settings file and environment-variable precedence
-- Tests currently use the same runtime database and vault directories as normal application runs (`JAVAVAULT_DATABASE_PATH` and `JAVAVAULT_VAULTS_DIR`), so test data or credentials may affect real runtime data. Use separate environment variables or temporary directories before running tests in the future.
-- The operation number is sent as an int (4 bytes) when 2 bytes would suffice.
+See [LICENSE](LICENSE).
