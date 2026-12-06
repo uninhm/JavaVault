@@ -20,8 +20,10 @@ import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** End-to-end test of authentication and vault operations over a socket.
- * The server creates no demo account; reset this test's own credential fixture. */
+/**
+ * End-to-end tests for authentication and vault operations over plain sockets.
+ * Each test prepares or resets its own server-side credential fixture.
+ */
 class ServerClientInteractionTest {
     private static final String TEST_USERNAME = "javatest_f7C91xQm_4Z2";
     private static final String TEST_PASSWORD = "StrongTestUser!123";
@@ -42,6 +44,7 @@ class ServerClientInteractionTest {
      */
     @Test
     void clientCannotAccessOrDeleteExternalVaultFile() throws Exception {
+        // Prepare the traversal test account.
         Authenticator authenticator = new Authenticator();
         if (authenticator.isUsernameAvailable(TRAVERSAL_TEST_USERNAME)) {
             authenticator.createUser(TRAVERSAL_TEST_USERNAME, TEST_PASSWORD);
@@ -49,6 +52,7 @@ class ServerClientInteractionTest {
             authenticator.setPassword(TRAVERSAL_TEST_USERNAME, TEST_PASSWORD);
         }
 
+        // Create a file outside the traversal account's vault.
         Path vaultsDirectory = Path.of(AppConfig.vaultsDir());
         Files.createDirectories(vaultsDirectory);
         Path externalFile = vaultsDirectory.resolve(EXTERNAL_TEST_USERNAME)
@@ -93,17 +97,20 @@ class ServerClientInteractionTest {
     /** Starts a local server and verifies authentication, upload, list, download, and delete. */
     @Test
     void serverAndClientAuthenticateAndManageFile() throws Exception {
+        // Prepare isolated account and vault fixture data.
         Files.createDirectories(Path.of(AppConfig.vaultsDir()));
-        // Create the temporary demo credential used by this interaction test.
         Authenticator authenticator = new Authenticator();
         if (authenticator.isUsernameAvailable(TEST_USERNAME)) {
             authenticator.createUser(TEST_USERNAME, TEST_PASSWORD);
         } else {
             authenticator.setPassword(TEST_USERNAME, TEST_PASSWORD);
         }
-        Files.deleteIfExists(Path.of(AppConfig.vaultsDir()).resolve(TEST_USERNAME + "/" + TEST_FILE_NAME));
+        // Remove stale files before the upload run.
+        Files.deleteIfExists(Path.of(AppConfig.vaultsDir())
+                .resolve(TEST_USERNAME + "/" + TEST_FILE_NAME));
         Files.deleteIfExists(Path.of(AppConfig.vaultsDir())
                 .resolve(TEST_USERNAME + "/" + SECOND_TEST_FILE_NAME));
+
         try (ServerSocket server = new ServerSocket(0)) {
             Thread serverThread = new Thread(() -> {
                 for (int connection = 0; connection < 2; connection++) {
@@ -122,19 +129,21 @@ class ServerClientInteractionTest {
             byte[] originalCiphertext;
             byte[] originalSecondCiphertext;
             long initialUsedBytes;
+
+            // First connection: authenticate, upload, export, and change password.
             try (Socket socket = new Socket("localhost", server.getLocalPort());
                  DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
                  DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
                  SSLClient client = new SSLClient(in, out)) {
 
-                // Authenticate the client
+                // Authenticate and check initial storage.
                 assertEquals(ErrorCode.SUCCESS, client.authenticate(TEST_USERNAME, TEST_PASSWORD));
                 Result<StorageUsage> initialUsage = client.getStorageUsage();
                 assertEquals(ErrorCode.SUCCESS, initialUsage.errorCode());
                 assertEquals(AppConfig.maxVaultStorageBytes(), initialUsage.data().quotaBytes());
                 initialUsedBytes = initialUsage.data().usedBytes();
 
-                // Upload the existing test resource
+                // Upload both test files and capture their stored ciphertext.
                 Path source = Path.of("src", "test", "resources", TEST_FILE_NAME);
                 assertEquals(ErrorCode.SUCCESS, client.sendFile(source.toString()));
                 Path secondSource = tempDirectory.resolve(SECOND_TEST_FILE_NAME);
@@ -148,6 +157,8 @@ class ServerClientInteractionTest {
                 originalCiphertext = Files.readAllBytes(storedFile);
                 originalSecondCiphertext = Files.readAllBytes(storedSecondFile);
                 Result<StorageUsage> updatedUsage = client.getStorageUsage();
+
+                // Export before password change and verify byte-for-byte ciphertext.
                 assertEquals(initialUsage.data().usedBytes()
                                 + Files.size(storedFile) + Files.size(storedSecondFile),
                         updatedUsage.data().usedBytes());
@@ -166,6 +177,7 @@ class ServerClientInteractionTest {
                     assertArrayEquals(originalSecondCiphertext, exportedSecondCiphertext);
                 }
 
+                // Verify rejected credentials and that password change preserves stored ciphertext.
                 assertEquals(ErrorCode.AUTHENTICATION_FAILED,
                         client.changePassword("WrongCurrentPassword!789", NEW_TEST_PASSWORD));
                 assertArrayEquals(originalCiphertext, Files.readAllBytes(storedFile));
@@ -175,24 +187,26 @@ class ServerClientInteractionTest {
                 assertArrayEquals(originalSecondCiphertext, Files.readAllBytes(storedSecondFile));
             }
 
+            // Second connection: authenticate with the new password and continue operations.
             try (Socket socket = new Socket("localhost", server.getLocalPort());
                  DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
                  DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
                  SSLClient client = new SSLClient(in, out)) {
                 assertEquals(ErrorCode.SUCCESS, client.authenticate(TEST_USERNAME, NEW_TEST_PASSWORD));
 
-                // List files in the vault
+                // List and download files through the re-opened connection.
                 Result<List<String>> files = client.listFiles();
                 assertEquals(ErrorCode.SUCCESS, files.errorCode());
                 assertEquals(List.of(SECOND_TEST_FILE_NAME, TEST_FILE_NAME), files.data());
 
-                // Download the file
+                // Verify downloaded plaintext.
                 Path destination = tempDirectory.resolve("download");
                 Files.createDirectories(destination);
                 assertEquals(ErrorCode.SUCCESS,
                         client.getFile(TEST_FILE_NAME, destination.toString()));
                 assertArrayEquals(content, Files.readAllBytes(destination.resolve(TEST_FILE_NAME)));
 
+                // Export again and verify stored ciphertext is preserved.
                 Path exportArchive = tempDirectory.resolve("account-export.zip");
                 client.exportData(exportArchive);
                 try (ZipFile zip = new ZipFile(exportArchive.toFile())) {
@@ -214,7 +228,7 @@ class ServerClientInteractionTest {
                     Files.write(exportedSecondFile, exportedSecondCiphertext);
                 }
 
-                // Delete the file
+                // Delete both files and verify storage usage is restored.
                 assertEquals(ErrorCode.SUCCESS, client.deleteFile(TEST_FILE_NAME));
                 assertEquals(ErrorCode.SUCCESS, client.deleteFile(SECOND_TEST_FILE_NAME));
                 Result<StorageUsage> afterDelete = client.getStorageUsage();
@@ -225,6 +239,7 @@ class ServerClientInteractionTest {
         }
     }
 
+    /** Reads a named entry completely from an export archive. */
     private static byte[] readZipEntry(ZipFile zip, String entryName) throws IOException {
         try (InputStream input = zip.getInputStream(zip.getEntry(entryName))) {
             return input.readAllBytes();
