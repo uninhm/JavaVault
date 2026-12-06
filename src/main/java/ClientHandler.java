@@ -4,16 +4,30 @@ import java.net.Socket;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 
+/**
+ * Handles one authenticated or unauthenticated client connection.
+ *
+ * Reads operation codes from the client, dispatches each operation to its
+ * handler, and writes the corresponding result to the client response stream.
+ */
 public class ClientHandler implements Runnable {
     Socket clientSocket;
     String username;
     Vault vault;
     private String authenticatedMigrationId;
 
+    /**
+     * Creates a handler for an accepted client socket.
+     *
+     * @param clientSocket connected client socket
+     */
     ClientHandler(Socket clientSocket) {
         this.clientSocket = clientSocket;
     }
     
+    /**
+     * Processes client operations until the connection closes or communication fails.
+     */
     @Override
     public void run() {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(clientSocket.getInputStream()));
@@ -51,6 +65,11 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    /**
+     * Clears this session if the account's vault migration state has changed.
+     *
+     * @throws IOException if the migration state cannot be read
+     */
     private void invalidateStaleSession() throws IOException {
         if (username == null) {
             return;
@@ -67,6 +86,14 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    /**
+     * Dispatches an operation code to the matching request handler.
+     *
+     * @param operation operation code read from the client
+     * @param in request input stream
+     * @param out response output stream
+     * @throws IOException if reading or writing the protocol response fails
+     */
     private void dispatchOperation(int operation, DataInputStream in, DataOutputStream out) throws IOException {
         switch (operation) {
             case 0 -> handleAuthentication(in, out);
@@ -87,6 +114,13 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    /**
+     * Authenticates the client and initializes the corresponding vault.
+     *
+     * @param in request input stream containing the username and password
+     * @param out response output stream
+     * @throws IOException if reading or writing the protocol response fails
+     */
     void handleAuthentication(DataInputStream in, DataOutputStream out) throws IOException {
         username = null;
         vault = null;
@@ -133,6 +167,13 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
     
+    /**
+     * Receives and stores a new encrypted file for the authenticated account.
+     *
+     * @param in request input stream containing the file packet
+     * @param out response output stream
+     * @throws IOException if reading or writing the protocol response fails
+     */
     void handleNewFile(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
             audit("UPLOAD", ErrorCode.NOT_AUTHENTICATED, null);
@@ -165,6 +206,12 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
 
+    /**
+     * Reports the authenticated account's used vault storage and configured quota.
+     *
+     * @param out response output stream
+     * @throws IOException if writing the protocol response fails
+     */
     void handleStorageUsage(DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
             audit("STORAGE_USAGE", ErrorCode.NOT_AUTHENTICATED, null);
@@ -191,6 +238,12 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
 
+    /**
+     * Returns the authenticated account's wrapped file-key envelope.
+     *
+     * @param out response output stream
+     * @throws IOException if writing the protocol response fails
+     */
     void handleGetWrappedFileKey(DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
             audit("CHANGE_PASSWORD", ErrorCode.NOT_AUTHENTICATED, null);
@@ -219,6 +272,14 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
 
+    /**
+     * Changes an authenticated account password and re-encrypts all vault files
+     * using the new credential-derived vault key.
+     *
+     * @param in request input stream containing password and re-encrypted file packets
+     * @param out response output stream
+     * @throws IOException if protocol communication or re-key transfer validation fails
+     */
     void handleChangePassword(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
             replyForPasswordChange(out, ErrorCode.NOT_AUTHENTICATED);
@@ -357,17 +418,37 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    /**
+     * Maps a password-policy exception to the matching client error code.
+     *
+     * @param exception password validation exception
+     * @return matching password or invalid-operation error code
+     */
     private static ErrorCode passwordPolicyError(IllegalArgumentException exception) {
         return exception.getMessage() != null && exception.getMessage().startsWith("Weak password")
                 ? ErrorCode.WEAK_PASSWORD
                 : ErrorCode.INVALID_OPERATION;
     }
 
+    /**
+     * Sends a password-change response and flushes the output stream.
+     *
+     * @param out response output stream
+     * @param result password-change result
+     * @throws IOException if writing or flushing the response fails
+     */
     private static void replyForPasswordChange(DataOutputStream out, ErrorCode result) throws IOException {
         out.writeInt(result.getCode());
         out.flush();
     }
 
+    /**
+     * Transfers an existing encrypted file to the authenticated client.
+     *
+     * @param in request input stream containing the file name
+     * @param out response output stream
+     * @throws IOException if reading or transferring the protocol data fails
+     */
     void handleGetFile(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
             audit("DOWNLOAD", ErrorCode.NOT_AUTHENTICATED, null);
@@ -399,6 +480,13 @@ public class ClientHandler implements Runnable {
         }
     }
 
+    /**
+     * Deletes a named file from the authenticated account's vault.
+     *
+     * @param in request input stream containing the file name
+     * @param out response output stream
+     * @throws IOException if reading or writing the protocol response fails
+     */
     void handleDeleteFile(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
             audit("DELETE", ErrorCode.NOT_AUTHENTICATED, null);
@@ -422,6 +510,13 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
 
+    /**
+     * Lists the file names stored in the authenticated account's vault.
+     *
+     * @param in request input stream
+     * @param out response output stream
+     * @throws IOException if reading or writing the protocol response fails
+     */
     void handleListFiles(DataInputStream in, DataOutputStream out) throws IOException {
         if (vault == null || username == null) {
             audit("LIST_FILES", ErrorCode.NOT_AUTHENTICATED, null);
@@ -492,6 +587,13 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
 
+    /**
+     * Returns the configured password-reset security question for an account.
+     *
+     * @param in request input stream containing the username
+     * @param out response output stream
+     * @throws IOException if reading or writing the protocol response fails
+     */
     void handleGetPasswordResetQuestion(DataInputStream in, DataOutputStream out) throws IOException {
         String username = in.readUTF();
         Authenticator authenticator = new Authenticator();
@@ -512,6 +614,14 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
 
+    /**
+     * Verifies the password-reset answer and resets the account vault through
+     * the server-assisted re-encryption protocol.
+     *
+     * @param in request input stream containing reset credentials and confirmation
+     * @param out response output stream
+     * @throws IOException if reading or writing the protocol response fails
+     */
     void handlePasswordReset(DataInputStream in, DataOutputStream out) throws IOException {
         String resetUsername = in.readUTF();
         int questionId = in.readInt();
@@ -620,6 +730,12 @@ public class ClientHandler implements Runnable {
         out.flush();
     }
 
+    /**
+     * Checks whether a reset export file name is safe to transfer as a protocol name.
+     *
+     * @param fileName vault file name to validate
+     * @return {@code true} if the name has no unsafe path or control characters
+     */
     private static boolean isSafeResetFile(String fileName) {
         return fileName != null && !fileName.isBlank()
                 && !fileName.equals(".") && !fileName.equals("..")
@@ -628,16 +744,38 @@ public class ClientHandler implements Runnable {
                 && fileName.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 255;
     }
 
+    /**
+     * Returns an invalid-operation response for an unknown operation code.
+     *
+     * @param in unused request input stream
+     * @param out response output stream
+     * @throws IOException if writing or flushing the response fails
+     */
     void handleUnknownOperation(DataInputStream in, DataOutputStream out) throws IOException {
         audit("UNKNOWN_OPERATION", ErrorCode.INVALID_OPERATION, null);
         out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
         out.flush();
     }
 
+    /**
+     * Records an operation for the currently authenticated account.
+     *
+     * @param operation operation name
+     * @param outcome operation outcome
+     * @param details optional operation details
+     */
     private void audit(String operation, ErrorCode outcome, String details) {
         auditAs(username, operation, outcome, details);
     }
 
+    /**
+     * Records an operation for a named account.
+     *
+     * @param account account name, or {@code null} if unavailable
+     * @param operation operation name
+     * @param outcome operation outcome
+     * @param details optional operation details
+     */
     private void auditAs(String account, String operation, ErrorCode outcome, String details) {
         ClientOperationLog.record(account, operation, outcome.name(), details);
     }
