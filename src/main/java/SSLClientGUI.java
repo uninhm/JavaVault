@@ -178,6 +178,7 @@ public class SSLClientGUI extends JFrame {
         closeClient();
         setOperationsEnabled(false);
         setButtonsEnabled(false);
+        showProgress("Connecting...");
         status("Connecting...");
 
         new SwingWorker<ErrorCode, Void>() {
@@ -191,6 +192,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 try {
                     ErrorCode result = get();
                     if (result == ErrorCode.SUCCESS) {
@@ -230,7 +232,7 @@ public class SSLClientGUI extends JFrame {
         storageUsageLabel.setText("Storage used : —");
         passwordField.setText("");
         uploadProgressBar.setValue(0);
-        uploadProgressBar.setVisible(false);
+        hideProgress();
         status("Logged out.");
     }
 
@@ -260,6 +262,7 @@ public class SSLClientGUI extends JFrame {
         }
 
         setOperationsEnabled(false);
+        showProgress("Exporting encrypted Vault data...");
         status("Exporting encrypted Vault data...");
         new SwingWorker<Void, Void>() {
             @Override
@@ -270,6 +273,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 setOperationsEnabled(true);
                 try {
                     get();
@@ -289,6 +293,7 @@ public class SSLClientGUI extends JFrame {
             return;
         }
         setOperationsEnabled(false);
+        showProgress("Loading files...");
         status("Loading files...");
 
         new SwingWorker<VaultViewData, Void>() {
@@ -304,6 +309,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 setOperationsEnabled(true);
                 try {
                     VaultViewData result = get();
@@ -351,8 +357,7 @@ public class SSLClientGUI extends JFrame {
 
         File file = chooser.getSelectedFile();
         setOperationsEnabled(false);
-        uploadProgressBar.setValue(0);
-        uploadProgressBar.setVisible(true);
+        showUploadProgress();
         status("Uploading " + file.getName() + "...");
 
         new SwingWorker<ErrorCode, Integer>() {
@@ -370,8 +375,8 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 setOperationsEnabled(true);
-                uploadProgressBar.setVisible(false);
                 try {
                     ErrorCode result = get();
                     if (result == ErrorCode.SUCCESS) {
@@ -435,6 +440,7 @@ public class SSLClientGUI extends JFrame {
         java.util.Arrays.fill(confirmedPassword, '\0');
 
         setOperationsEnabled(false);
+        showProgress("Changing password and re-encrypting Vault files...");
         status("Changing password...");
         new SwingWorker<ErrorCode, Void>() {
             @Override
@@ -444,6 +450,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 setOperationsEnabled(true);
                 java.util.Arrays.fill(currentPassword, '\0');
                 java.util.Arrays.fill(newPassword, '\0');
@@ -487,6 +494,7 @@ public class SSLClientGUI extends JFrame {
 
         File destination = chooser.getSelectedFile();
         setOperationsEnabled(false);
+        showProgress("Downloading " + fileName + "...");
         status("Downloading " + fileName + "...");
 
         new SwingWorker<ErrorCode, Void>() {
@@ -497,6 +505,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 setOperationsEnabled(true);
                 try {
                     ErrorCode result = get();
@@ -533,6 +542,7 @@ public class SSLClientGUI extends JFrame {
         }
 
         setOperationsEnabled(false);
+        showProgress("Deleting " + fileName + "...");
         status("Deleting " + fileName + "...");
 
         new SwingWorker<ErrorCode, Void>() {
@@ -543,6 +553,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 setOperationsEnabled(true);
                 try {
                     ErrorCode result = get();
@@ -590,6 +601,26 @@ public class SSLClientGUI extends JFrame {
      */
     private void status(String message) {
         statusArea.setText(message);
+    }
+
+    private void showProgress(String message) {
+        uploadProgressBar.setIndeterminate(true);
+        uploadProgressBar.setString(message);
+        uploadProgressBar.setVisible(true);
+    }
+
+    private void showUploadProgress() {
+        uploadProgressBar.setIndeterminate(false);
+        uploadProgressBar.setString(null);
+        uploadProgressBar.setValue(0);
+        uploadProgressBar.setVisible(true);
+    }
+
+    private void hideProgress() {
+        uploadProgressBar.setIndeterminate(false);
+        uploadProgressBar.setString(null);
+        uploadProgressBar.setValue(0);
+        uploadProgressBar.setVisible(false);
     }
 
     /**
@@ -737,6 +768,7 @@ public class SSLClientGUI extends JFrame {
         }
 
         setButtonsEnabled(false);
+        showProgress("Creating account...");
         status("Creating account...");
 
         new SwingWorker<ErrorCode, Void>() {
@@ -752,6 +784,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 try {
                     ErrorCode result = get();
                     switch (result) {
@@ -802,6 +835,7 @@ public class SSLClientGUI extends JFrame {
         String resetUsername = username;
 
         setButtonsEnabled(false);
+        showProgress("Loading security question...");
         status("Loading a security question...");
         new SwingWorker<Result<Integer>, Void>() {
             @Override
@@ -813,6 +847,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 setButtonsEnabled(true);
                 try {
                     Result<Integer> question = get();
@@ -908,6 +943,7 @@ public class SSLClientGUI extends JFrame {
         }
 
         setButtonsEnabled(false);
+        showProgress("Exporting Vault and resetting password...");
         status("Creating the encrypted export and resetting the password...");
         new SwingWorker<ErrorCode, Void>() {
             @Override
@@ -920,6 +956,7 @@ public class SSLClientGUI extends JFrame {
 
             @Override
             protected void done() {
+                hideProgress();
                 clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
                 setButtonsEnabled(true);
                 try {
