@@ -4,14 +4,20 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.FileInputStream;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 import java.security.KeyStore;
 import java.security.GeneralSecurityException;
 
 import java.util.List;
 import java.util.function.IntConsumer;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+import java.nio.file.attribute.PosixFilePermissions;
 
 import javax.crypto.SecretKey;
 import javax.net.ssl.SSLContext;
@@ -202,54 +208,358 @@ public class SSLClient implements AutoCloseable {
             Path transferDirectory = Files.createTempDirectory(destination,
                     ".javatvault-transfer-");
             try {
-                String receivedFileName = new FileReceiver(in).receive(transferDirectory);
-                if (!receivedFileName.equals(fileName)) {
-                    throw new java.io.IOException("Server returned a different file name");
-                }
-                FileEncryption.decrypt(transferDirectory.resolve(receivedFileName), destination,
-                        receivedFileName, fileEncryptionKey);
+                Path encryptedFile = receiveEncryptedFile(fileName, transferDirectory);
+                FileEncryption.decrypt(encryptedFile, destination,
+                        fileName, fileEncryptionKey);
             } finally {
-                try (java.util.stream.Stream<Path> files = Files.list(transferDirectory)) {
-                    for (Path transferredFile : files.toList()) {
-                        Files.deleteIfExists(transferredFile);
-                    }
-                }
-                Files.deleteIfExists(transferDirectory);
+                deleteDirectoryContents(transferDirectory);
             }
         }
         return reply;
     }
 
     /**
-     * Changes the account password while preserving the existing vault file key.
+     * Exports the account name and byte-for-byte copies of encrypted vault files.
+     *
+     * @param archivePath destination ZIP file
+     * @throws java.io.IOException if the account is not authenticated or export fails
+     */
+    public void exportData(Path archivePath) throws java.io.IOException {
+        if (fileEncryptionKey == null || authenticatedUsername == null) {
+            throw new java.io.IOException("Not authenticated");
+        }
+
+        Path transferDirectory = null;
+        try {
+            Result<List<String>> files = listFiles();
+            if (files.errorCode() != ErrorCode.SUCCESS) {
+                throw new java.io.IOException("Could not list vault files: " + files.errorCode());
+            }
+            transferDirectory = createPrivateTempDirectory("javatvault-export-files-");
+            for (String fileName : files.data()) {
+                if (!isSafeExportFileName(fileName)) {
+                    throw new java.io.IOException("Vault contains an unsupported file name");
+                }
+                ErrorCode response = requestFile(fileName);
+                if (response != ErrorCode.SUCCESS) {
+                    throw new java.io.IOException(
+                            "Could not export vault file '" + fileName + "': " + response);
+                }
+                receiveEncryptedFile(fileName, transferDirectory);
+            }
+            writeExportArchive(archivePath, authenticatedUsername, files.data(), transferDirectory);
+        } finally {
+            if (transferDirectory != null) {
+                deleteDirectoryContents(transferDirectory);
+            }
+        }
+    }
+
+    /** Requests one of the account's two configured password-recovery questions. */
+    public Result<Integer> getPasswordResetQuestion(String username) throws java.io.IOException {
+        out.writeInt(OperationCode.GET_PASSWORD_RESET_QUESTION.getCode());
+        out.writeUTF(username);
+        out.flush();
+        ErrorCode result = ErrorCode.fromCode(in.readInt());
+        return result == ErrorCode.SUCCESS
+                ? new Result<>(result, in.readInt())
+                : new Result<>(result);
+    }
+
+    /**
+     * Resets a password, saves a local encrypted-data export, and only then clears the server Vault.
+     */
+    public ErrorCode resetPassword(String username, int questionId, String answer,
+            String newPassword, Path archivePath) throws java.io.IOException {
+        out.writeInt(OperationCode.RESET_PASSWORD.getCode());
+        out.writeUTF(username);
+        out.writeInt(questionId);
+        out.writeUTF(answer);
+        out.writeUTF(newPassword);
+        out.flush();
+
+        ErrorCode preliminaryResult = ErrorCode.fromCode(in.readInt());
+        if (preliminaryResult != ErrorCode.SUCCESS) {
+            return preliminaryResult;
+        }
+
+        int fileCount = in.readInt();
+        if (fileCount < 0 || fileCount > 100_000) {
+            throw new java.io.IOException("Server returned an invalid Vault file count");
+        }
+        Path transferDirectory = createPrivateTempDirectory("javatvault-reset-files-");
+        try {
+            java.util.ArrayList<String> fileNames = new java.util.ArrayList<>(fileCount);
+            java.util.HashSet<String> uniqueNames = new java.util.HashSet<>();
+            for (int i = 0; i < fileCount; i++) {
+                String fileName = new FileReceiver(in).receive(transferDirectory);
+                if (!isSafeExportFileName(fileName) || !uniqueNames.add(fileName)) {
+                    throw new java.io.IOException("Server returned an unsupported Vault file name");
+                }
+                fileNames.add(fileName);
+            }
+            try {
+                writeExportArchive(archivePath, username, fileNames, transferDirectory);
+            } catch (java.io.IOException | RuntimeException exception) {
+                try {
+                    out.writeBoolean(false);
+                    out.flush();
+                    in.readInt();
+                } catch (java.io.IOException acknowledgementFailure) {
+                    exception.addSuppressed(acknowledgementFailure);
+                }
+                throw exception;
+            }
+            out.writeBoolean(true);
+            out.flush();
+            return ErrorCode.fromCode(in.readInt());
+        } finally {
+            deleteDirectoryContents(transferDirectory);
+        }
+    }
+
+    private static void writeExportArchive(Path archivePath, String username, List<String> fileNames,
+            Path sourceDirectory) throws java.io.IOException {
+        Path destination = archivePath.toAbsolutePath().normalize();
+        Path parent = destination.getParent();
+        Files.createDirectories(parent);
+        Path temporaryArchive = Files.createTempFile(parent, ".javatvault-export-", ".tmp");
+        try {
+            try (ZipOutputStream zip = new ZipOutputStream(
+                    new BufferedOutputStream(Files.newOutputStream(temporaryArchive)))) {
+                writeZipEntry(zip, "username.txt",
+                        (username + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+                writeZipEntry(zip, "DECRYPTION_GUIDE.txt", decryptionGuide().getBytes(StandardCharsets.UTF_8));
+                for (String fileName : fileNames) {
+                    if (!isSafeExportFileName(fileName)) {
+                        throw new java.io.IOException("Vault contains an unsupported file name");
+                    }
+                    zip.putNextEntry(new ZipEntry("files/" + fileName));
+                    Files.copy(sourceDirectory.resolve(fileName), zip);
+                    zip.closeEntry();
+                }
+            }
+            try {
+                Files.move(temporaryArchive, destination, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException exception) {
+                Files.move(temporaryArchive, destination, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporaryArchive);
+        }
+    }
+
+    private ErrorCode requestFile(String fileName) throws java.io.IOException {
+        out.writeInt(OperationCode.GET_FILE.getCode());
+        out.writeUTF(fileName);
+        out.flush();
+        return ErrorCode.fromCode(in.readInt());
+    }
+
+    private Path receiveEncryptedFile(String expectedFileName, Path destinationDirectory)
+            throws java.io.IOException {
+        String receivedFileName = new FileReceiver(in).receive(destinationDirectory);
+        if (!receivedFileName.equals(expectedFileName)) {
+            throw new java.io.IOException("Server returned a different file name");
+        }
+        return destinationDirectory.resolve(receivedFileName);
+    }
+
+    private static void writeZipEntry(ZipOutputStream zip, String name, byte[] contents)
+            throws java.io.IOException {
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(contents);
+        zip.closeEntry();
+    }
+
+    private static boolean isSafeExportFileName(String fileName) {
+        return fileName != null && !fileName.isBlank()
+                && !fileName.equals(".") && !fileName.equals("..")
+                && fileName.indexOf('/') < 0 && fileName.indexOf('\\') < 0 && fileName.indexOf(':') < 0
+                && fileName.chars().noneMatch(Character::isISOControl);
+    }
+
+    private static void deleteDirectoryContents(Path directory) throws java.io.IOException {
+        try (java.util.stream.Stream<Path> files = Files.list(directory)) {
+            for (Path file : files.toList()) {
+                Files.deleteIfExists(file);
+            }
+        }
+        Files.deleteIfExists(directory);
+    }
+
+    private static Path createPrivateTempDirectory(String prefix) throws java.io.IOException {
+        try {
+            return Files.createTempDirectory(prefix,
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        } catch (UnsupportedOperationException exception) {
+            return Files.createTempDirectory(prefix);
+        }
+    }
+
+    private static String decryptionGuide() {
+        return """
+                JavaVault encrypted data export
+                ================================
+
+                This archive contains:
+                - username.txt: the account name used to derive the password key.
+                - files/: byte-for-byte copies of the encrypted files currently stored in the Vault.
+                - this guide.
+
+                Files are copied exactly as they are stored in the Vault. The export does
+                not decrypt or re-encrypt them.
+
+                Password-derived key
+                --------------------
+                Use the password that was in effect when the current Vault encryption key
+                was created, and the exact username in username.txt. After a password change,
+                use the new password.
+                If this archive was created during a password reset, its files remain
+                encrypted with the password that was in effect before the reset. The new
+                password does not decrypt them. If that previous password is unknown, the
+                encrypted files cannot be decrypted; no key is included in this archive.
+                Compute:
+                1. salt = the first 16 bytes of SHA-256(UTF-8("JavaVault file key v1:") ||
+                   UTF-8(username)).
+                2. PBKDF2WithHmacSHA256(password, salt, 600000 iterations, 192 bits).
+                   The result is a 24-byte AES key.
+                No key, key wrapper, password, or other credential is stored in this archive.
+
+                Decrypting a file
+                -----------------
+                Each file starts with 8 ASCII bytes "JVAES192", followed by a 12-byte nonce
+                and AES-GCM ciphertext including its 16-byte authentication tag. Decrypt the
+                bytes after the first 20 bytes using AES/GCM/NoPadding, the derived key, the
+                nonce, and a 128-bit tag. No AAD is used. Always verify the GCM tag before
+                using the plaintext.
+
+                Java key-derivation example
+                --------------------------
+                SecretKeyFactory factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+                PBEKeySpec spec = new PBEKeySpec(password.toCharArray(), salt, 600000, 192);
+                byte[] keyBytes = factory.generateSecret(spec).getEncoded();
+                SecretKey passwordKey = new SecretKeySpec(keyBytes, "AES");
+                spec.clearPassword();
+
+                For files too large to fit in memory, decrypt with Cipher.update() in chunks,
+                then call Cipher.doFinal() and do not accept output unless authentication succeeds.
+                """;
+    }
+
+    /**
+     * Changes the account password after re-encrypting every vault file with the new key.
      *
      * @param currentPassword current account password
      * @param newPassword replacement password
      * @return password-change result
-     * @throws java.io.IOException if the protocol or key wrapping operation fails
+     * @throws java.io.IOException if vault migration or protocol communication fails
      */
     public ErrorCode changePassword(String currentPassword, String newPassword) throws java.io.IOException {
         if (fileEncryptionKey == null || authenticatedUsername == null) {
             return ErrorCode.NOT_AUTHENTICATED;
         }
 
-        byte[] wrappedKey = null;
         try {
-            SecretKey wrappingKey = FileEncryption.deriveKey(authenticatedUsername, newPassword);
-            wrappedKey = FileEncryption.wrapFileKey(fileEncryptionKey, wrappingKey);
+            PasswordPolicy.validate(newPassword);
+        } catch (IllegalArgumentException exception) {
+            return ErrorCode.WEAK_PASSWORD;
+        }
 
+        Path transferDirectory = null;
+        Path plaintextDirectory = null;
+        Path encryptedDirectory = null;
+        boolean requestStarted = false;
+        try {
+            SecretKey newFileKey = FileEncryption.deriveKey(authenticatedUsername, newPassword);
+            Result<List<String>> files = listFiles();
+            if (files.errorCode() != ErrorCode.SUCCESS) {
+                return files.errorCode();
+            }
+            if (files.data().size() > 100_000) {
+                throw new java.io.IOException("Vault contains too many files to re-encrypt safely");
+            }
+
+            transferDirectory = createPrivateTempDirectory("javatvault-rekey-download-");
+            plaintextDirectory = createPrivateTempDirectory("javatvault-rekey-plaintext-");
+            encryptedDirectory = createPrivateTempDirectory("javatvault-rekey-encrypted-");
+            for (String fileName : files.data()) {
+                if (!isSafeExportFileName(fileName)) {
+                    throw new java.io.IOException("Vault contains an unsupported file name");
+                }
+                ErrorCode response = requestFile(fileName);
+                if (response != ErrorCode.SUCCESS) {
+                    throw new java.io.IOException(
+                            "Could not prepare vault file '" + fileName + "': " + response);
+                }
+                Path oldCiphertext = receiveEncryptedFile(fileName, transferDirectory);
+                if (!FileEncryption.hasEncryptionHeader(oldCiphertext)) {
+                    throw new java.io.IOException(
+                            "Cannot change password while unencrypted legacy file '" + fileName + "' exists");
+                }
+
+                Path plaintext = plaintextDirectory.resolve(fileName);
+                Path newCiphertext = null;
+                try {
+                    FileEncryption.decrypt(oldCiphertext, plaintextDirectory, fileName, fileEncryptionKey);
+                    newCiphertext = FileEncryption.encrypt(plaintext, newFileKey);
+                    Files.copy(newCiphertext, encryptedDirectory.resolve(fileName));
+                } finally {
+                    Files.deleteIfExists(oldCiphertext);
+                    Files.deleteIfExists(plaintext);
+                    if (newCiphertext != null) {
+                        Files.deleteIfExists(newCiphertext);
+                    }
+                }
+            }
+
+            requestStarted = true;
             out.writeInt(OperationCode.CHANGE_PASSWORD.getCode());
             out.writeUTF(currentPassword);
             out.writeUTF(newPassword);
-            out.writeInt(wrappedKey.length);
-            out.write(wrappedKey);
             out.flush();
-            return ErrorCode.fromCode(in.readInt());
+            ErrorCode prepared = ErrorCode.fromCode(in.readInt());
+            if (prepared != ErrorCode.SUCCESS) {
+                return prepared;
+            }
+
+            out.writeInt(files.data().size());
+            for (String fileName : files.data()) {
+                new FileSender(out).send(encryptedDirectory.resolve(fileName).toFile(), fileName);
+            }
+            out.flush();
+            ErrorCode result = ErrorCode.fromCode(in.readInt());
+            if (result == ErrorCode.SUCCESS) {
+                fileEncryptionKey = newFileKey;
+            }
+            return result;
         } catch (GeneralSecurityException exception) {
-            throw new java.io.IOException("Could not protect the vault key with the new password", exception);
+            throw new java.io.IOException("Could not re-encrypt vault files with the new password", exception);
+        } catch (java.io.IOException exception) {
+            if (requestStarted) {
+                try {
+                    close();
+                } catch (java.io.IOException closeFailure) {
+                    exception.addSuppressed(closeFailure);
+                }
+            }
+            throw exception;
         } finally {
-            if (wrappedKey != null) {
-                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            try {
+                if (transferDirectory != null) {
+                    deleteDirectoryContents(transferDirectory);
+                }
+            } finally {
+                try {
+                    if (plaintextDirectory != null) {
+                        deleteDirectoryContents(plaintextDirectory);
+                    }
+                } finally {
+                    if (encryptedDirectory != null) {
+                        deleteDirectoryContents(encryptedDirectory);
+                    }
+                }
             }
         }
     }
@@ -301,9 +611,21 @@ public class SSLClient implements AutoCloseable {
      * @throws java.io.IOException if network communication fails
      */
     public ErrorCode createUser(String username, String password) throws java.io.IOException {
+        return createUser(username, password, -1, "", -1, "");
+    }
+
+    /**
+     * Creates an account with two distinct security questions and their answers.
+     */
+    public ErrorCode createUser(String username, String password, int firstQuestion, String firstAnswer,
+            int secondQuestion, String secondAnswer) throws java.io.IOException {
         out.writeInt(OperationCode.CREATE_USER.getCode());
         out.writeUTF(username);
         out.writeUTF(password);
+        out.writeInt(firstQuestion);
+        out.writeUTF(firstAnswer);
+        out.writeInt(secondQuestion);
+        out.writeUTF(secondAnswer);
         out.flush();
         return ErrorCode.fromCode(in.readInt());
     }

@@ -100,6 +100,18 @@ class FileReceiver {
         return fileName;
     }
 
+    /** Discards one well-formed file packet without writing its contents to disk. */
+    static void discardPacket(DataInputStream in, long maximumFileSize) throws IOException {
+        int nameLength = in.readInt();
+        long fileLength = in.readLong();
+        if (nameLength <= 0 || nameLength > 255 || fileLength < 0 || fileLength > maximumFileSize) {
+            throw new IOException("Invalid file packet while discarding re-encryption data");
+        }
+        in.skipNBytes(nameLength);
+        in.skipNBytes(fileLength);
+        in.skipNBytes(32);
+    }
+
     private void discardPayload(long fileLength) throws IOException {
         this.in.skipNBytes(fileLength);
         this.in.skipNBytes(32);

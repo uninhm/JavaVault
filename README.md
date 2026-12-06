@@ -86,8 +86,10 @@ The server listens with a TLS 1.3 socket and handles authentication and vault op
 - Per-user vault directories
 - Account lockout for five consecutive failed password attempts (5-minute lockout)
 - Client-side AES-192-GCM encryption before upload and authenticated decryption after download
+- Password recovery using two account security questions
 - Server-side append-only audit log for client account and vault operations
 - Add, read, delete, and list file operations in the `Vault` API
+- Export account name and encrypted vault files to a password-recoverable ZIP archive
 - Chunked file sender and receiver utilities
 - JUnit tests for vault and file transfer behavior
 - Structured operation and error codes
@@ -149,7 +151,7 @@ The server and client exchange Java `DataInputStream`/`DataOutputStream` values 
 | Create user | 5 | UTF-8 username, UTF-8 password |
 | Get storage usage | 6 | Returns used bytes and account quota |
 | Get wrapped file key | 7 | Returns the account's encrypted vault key |
-| Change password | 8 | Current/new password and client-wrapped vault key |
+| Change password | 8 | Current/new password; client stages files encrypted with the new password-derived key |
 
 Responses use integer values from `ErrorCode`:
 
@@ -176,7 +178,21 @@ File packets encode their payload length as a 64-bit integer so files larger tha
 
 Files are encrypted by the client with AES-192 in GCM mode before they are sent. A fresh random 96-bit nonce is generated for each file, and the GCM authentication tag detects tampering. The server stores and returns the encrypted bytes without access to the encryption key.
 
-The initial AES file key is derived locally from the account username and password using PBKDF2-HMAC-SHA-256 (600,000 iterations). When the user changes their password, the client encrypts that existing file key with a key derived from the new password and stores only the encrypted envelope on the server. On later logins, the client unwraps the same file key locally, so existing vault files remain available and the server never receives the key in plaintext. Password changes require the current password; forgotten-password recovery is not provided. Files stored in plaintext before encryption was introduced must still be downloaded and re-uploaded to be encrypted.
+The AES file key is derived locally from the account username and password using PBKDF2-HMAC-SHA-256 (600,000 iterations). When the user changes their password, the client decrypts each vault file locally and re-encrypts it using a new key derived from the new password. The server stages all replacement ciphertexts and swaps the vault only after every file is received and validated; it then updates the password hash. Failed transfers or credential updates leave the original vault intact, and interrupted swaps are recovered on the next successful login. The server never receives plaintext file contents or the AES key. Password changes require the current password.
+
+### Password recovery
+
+When creating an account, the user must choose two different security questions from the fixed list and provide an answer to each. Answers are normalized and stored as salted PBKDF2-HMAC-SHA-256 hashes, never as plaintext. A recovery attempt asks one of the two questions at random; five consecutive incorrect answers trigger a five-minute lockout. Accounts created before security questions were introduced do not have recovery questions configured and cannot use this recovery flow.
+
+Available questions:
+
+- What is your mother's maiden name?
+- What was the name of your best childhood friend?
+- What was your favorite subject in the third year of the Computer Science degree at INU Champollion?
+
+A successful recovery creates a ZIP containing the username, a guide, and byte-for-byte copies of the encrypted Vault files. The client saves the archive locally before confirming the reset to the server. Only after that confirmation does the server replace the account Vault with an empty one and update the password. The archive contains no password or AES key. Its files remain encrypted with the password in use before the reset; the new password will not decrypt them. If the previous password is forgotten, the encrypted files cannot be decrypted.
+
+The Vault's **Export Data** action creates a ZIP containing only `username.txt`, byte-for-byte copies of the encrypted Vault files under `files/`, and `DECRYPTION_GUIDE.txt`. It does not decrypt or re-encrypt the files, and contains no password or key. After a password change, the new password derives the key for the re-encrypted files. The guide explains how to derive the AES-192 key using the username-specific PBKDF2-HMAC-SHA-256 salt and 600,000 iterations, and how to decrypt the AES-GCM files.
 
 ## Configuration
 

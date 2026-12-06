@@ -7,7 +7,9 @@ public enum OperationCode {
     CREATE_USER(5),
     GET_STORAGE_USAGE(6),
     GET_WRAPPED_FILE_KEY(7),
-    CHANGE_PASSWORD(8);
+    CHANGE_PASSWORD(8),
+    GET_PASSWORD_RESET_QUESTION(9),
+    RESET_PASSWORD(10);
 
     private final int code;
 

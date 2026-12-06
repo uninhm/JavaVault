@@ -1,16 +1,24 @@
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,7 +29,9 @@ class ServerClientInteractionTest {
     private static final String TEST_USERNAME = "javatest_f7C91xQm_4Z2";
     private static final String TEST_PASSWORD = "StrongTestUser!123";
     private static final String NEW_TEST_PASSWORD = "NewStrongTestUser!456";
+    private static final String LEGACY_FILE_KEY_PASSWORD = "LegacyFileKey!789";
     private static final String TEST_FILE_NAME = "test.txt";
+    private static final String SECOND_TEST_FILE_NAME = "second-test.txt";
 
     @TempDir
     Path tempDirectory;
@@ -38,6 +48,20 @@ class ServerClientInteractionTest {
             authenticator.setPassword(TEST_USERNAME, TEST_PASSWORD);
         }
         Files.deleteIfExists(Path.of(AppConfig.vaultsDir()).resolve(TEST_USERNAME + "/" + TEST_FILE_NAME));
+        Files.deleteIfExists(Path.of(AppConfig.vaultsDir())
+                .resolve(TEST_USERNAME + "/" + SECOND_TEST_FILE_NAME));
+        byte[] legacyWrappedKey = FileEncryption.wrapFileKey(
+                FileEncryption.deriveKey(TEST_USERNAME, LEGACY_FILE_KEY_PASSWORD),
+                FileEncryption.deriveKey(TEST_USERNAME, TEST_PASSWORD));
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + AppConfig.databasePath());
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE users SET file_key_wrap = ? WHERE username = ?")) {
+            statement.setBytes(1, legacyWrappedKey);
+            statement.setString(2, TEST_USERNAME);
+            statement.executeUpdate();
+        } finally {
+            java.util.Arrays.fill(legacyWrappedKey, (byte) 0);
+        }
 
         try (ServerSocket server = new ServerSocket(0)) {
             Thread serverThread = new Thread(() -> {
@@ -53,6 +77,9 @@ class ServerClientInteractionTest {
             serverThread.start();
 
             byte[] content = Files.readAllBytes(Path.of("src", "test", "resources", TEST_FILE_NAME));
+            byte[] secondContent = "second confidential file".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] originalCiphertext;
+            byte[] originalSecondCiphertext;
             long initialUsedBytes;
             try (Socket socket = new Socket("localhost", server.getLocalPort());
                  DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
@@ -69,17 +96,55 @@ class ServerClientInteractionTest {
                 // Upload the existing test resource
                 Path source = Path.of("src", "test", "resources", TEST_FILE_NAME);
                 assertEquals(ErrorCode.SUCCESS, client.sendFile(source.toString()));
+                Path secondSource = tempDirectory.resolve(SECOND_TEST_FILE_NAME);
+                Files.write(secondSource, secondContent);
+                assertEquals(ErrorCode.SUCCESS, client.sendFile(secondSource.toString()));
                 Path storedFile = Path.of(AppConfig.vaultsDir())
                         .resolve(TEST_USERNAME)
                         .resolve(TEST_FILE_NAME);
+                Path storedSecondFile = storedFile.resolveSibling(SECOND_TEST_FILE_NAME);
                 assertTrue(FileEncryption.hasEncryptionHeader(storedFile));
+                originalCiphertext = Files.readAllBytes(storedFile);
+                originalSecondCiphertext = Files.readAllBytes(storedSecondFile);
                 Result<StorageUsage> updatedUsage = client.getStorageUsage();
-                assertEquals(initialUsage.data().usedBytes() + Files.size(storedFile),
+                assertEquals(initialUsage.data().usedBytes()
+                                + Files.size(storedFile) + Files.size(storedSecondFile),
                         updatedUsage.data().usedBytes());
+
+                Path originalPasswordExport = tempDirectory.resolve("original-password-export.zip");
+                client.exportData(originalPasswordExport);
+                try (ZipFile zip = new ZipFile(originalPasswordExport.toFile())) {
+                    assertTrue(zip.getEntry("file-key.wrap") == null);
+                    assertEquals(List.of("DECRYPTION_GUIDE.txt", "files/" + SECOND_TEST_FILE_NAME,
+                                    "files/" + TEST_FILE_NAME, "username.txt"),
+                            zip.stream().map(ZipEntry::getName).sorted().toList());
+                    Path exportedEncryptedFile = tempDirectory.resolve("legacy-exported-file");
+                    byte[] exportedCiphertext = readZipEntry(zip, "files/" + TEST_FILE_NAME);
+                    assertArrayEquals(originalCiphertext, exportedCiphertext);
+                    Files.write(exportedEncryptedFile, exportedCiphertext);
+                    Path restoredFiles = tempDirectory.resolve("legacy-restored-files");
+                    Files.createDirectories(restoredFiles);
+                    FileEncryption.decrypt(exportedEncryptedFile, restoredFiles, TEST_FILE_NAME,
+                            FileEncryption.deriveKey(TEST_USERNAME, LEGACY_FILE_KEY_PASSWORD));
+                    assertArrayEquals(content, Files.readAllBytes(restoredFiles.resolve(TEST_FILE_NAME)));
+                    Path exportedSecondFile = tempDirectory.resolve("legacy-exported-second-file");
+                    byte[] exportedSecondCiphertext = readZipEntry(zip,
+                            "files/" + SECOND_TEST_FILE_NAME);
+                    assertArrayEquals(originalSecondCiphertext, exportedSecondCiphertext);
+                    Files.write(exportedSecondFile, exportedSecondCiphertext);
+                    FileEncryption.decrypt(exportedSecondFile, restoredFiles, SECOND_TEST_FILE_NAME,
+                            FileEncryption.deriveKey(TEST_USERNAME, LEGACY_FILE_KEY_PASSWORD));
+                    assertArrayEquals(secondContent,
+                            Files.readAllBytes(restoredFiles.resolve(SECOND_TEST_FILE_NAME)));
+                }
 
                 assertEquals(ErrorCode.AUTHENTICATION_FAILED,
                         client.changePassword("WrongCurrentPassword!789", NEW_TEST_PASSWORD));
+                assertArrayEquals(originalCiphertext, Files.readAllBytes(storedFile));
+                assertArrayEquals(originalSecondCiphertext, Files.readAllBytes(storedSecondFile));
                 assertEquals(ErrorCode.SUCCESS, client.changePassword(TEST_PASSWORD, NEW_TEST_PASSWORD));
+                assertFalse(java.util.Arrays.equals(originalCiphertext, Files.readAllBytes(storedFile)));
+                assertFalse(java.util.Arrays.equals(originalSecondCiphertext, Files.readAllBytes(storedSecondFile)));
             }
 
             try (Socket socket = new Socket("localhost", server.getLocalPort());
@@ -91,7 +156,7 @@ class ServerClientInteractionTest {
                 // List files in the vault
                 Result<List<String>> files = client.listFiles();
                 assertEquals(ErrorCode.SUCCESS, files.errorCode());
-                assertEquals(List.of(TEST_FILE_NAME), files.data());
+                assertEquals(List.of(SECOND_TEST_FILE_NAME, TEST_FILE_NAME), files.data());
 
                 // Download the file
                 Path destination = tempDirectory.resolve("download");
@@ -100,13 +165,53 @@ class ServerClientInteractionTest {
                         client.getFile(TEST_FILE_NAME, destination.toString()));
                 assertArrayEquals(content, Files.readAllBytes(destination.resolve(TEST_FILE_NAME)));
 
+                Path exportArchive = tempDirectory.resolve("account-export.zip");
+                client.exportData(exportArchive);
+                try (ZipFile zip = new ZipFile(exportArchive.toFile())) {
+                    assertEquals(TEST_USERNAME,
+                            new String(readZipEntry(zip, "username.txt")).trim());
+                    assertTrue(zip.getEntry("file-key.wrap") == null);
+                    assertTrue(new String(readZipEntry(zip, "DECRYPTION_GUIDE.txt"))
+                            .contains("byte-for-byte copies of the encrypted files"));
+
+                    Path exportedEncryptedFile = tempDirectory.resolve("exported-encrypted-file");
+                    byte[] exportedCiphertext = readZipEntry(zip, "files/" + TEST_FILE_NAME);
+                    assertArrayEquals(Files.readAllBytes(
+                            Path.of(AppConfig.vaultsDir()).resolve(TEST_USERNAME).resolve(TEST_FILE_NAME)),
+                            exportedCiphertext);
+                    Files.write(exportedEncryptedFile, exportedCiphertext);
+                    Path restoredFiles = tempDirectory.resolve("restored-from-export");
+                    Files.createDirectories(restoredFiles);
+                    FileEncryption.decrypt(exportedEncryptedFile, restoredFiles,
+                            TEST_FILE_NAME, FileEncryption.deriveKey(TEST_USERNAME, NEW_TEST_PASSWORD));
+                    assertArrayEquals(content, Files.readAllBytes(restoredFiles.resolve(TEST_FILE_NAME)));
+                    Path exportedSecondFile = tempDirectory.resolve("exported-second-file");
+                    byte[] exportedSecondCiphertext = readZipEntry(zip,
+                            "files/" + SECOND_TEST_FILE_NAME);
+                    assertArrayEquals(Files.readAllBytes(
+                            Path.of(AppConfig.vaultsDir()).resolve(TEST_USERNAME).resolve(SECOND_TEST_FILE_NAME)),
+                            exportedSecondCiphertext);
+                    Files.write(exportedSecondFile, exportedSecondCiphertext);
+                    FileEncryption.decrypt(exportedSecondFile, restoredFiles, SECOND_TEST_FILE_NAME,
+                            FileEncryption.deriveKey(TEST_USERNAME, NEW_TEST_PASSWORD));
+                    assertArrayEquals(secondContent,
+                            Files.readAllBytes(restoredFiles.resolve(SECOND_TEST_FILE_NAME)));
+                }
+
                 // Delete the file
                 assertEquals(ErrorCode.SUCCESS, client.deleteFile(TEST_FILE_NAME));
+                assertEquals(ErrorCode.SUCCESS, client.deleteFile(SECOND_TEST_FILE_NAME));
                 Result<StorageUsage> afterDelete = client.getStorageUsage();
                 assertEquals(initialUsedBytes, afterDelete.data().usedBytes());
             }
 
             serverThread.join(5000);
+        }
+    }
+
+    private static byte[] readZipEntry(ZipFile zip, String entryName) throws IOException {
+        try (InputStream input = zip.getInputStream(zip.getEntry(entryName))) {
+            return input.readAllBytes();
         }
     }
 }

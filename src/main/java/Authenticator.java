@@ -13,6 +13,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Base64;
+import java.text.Normalizer;
+import java.util.Locale;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -114,6 +116,194 @@ class Authenticator {
     }
 
     /**
+     * Creates an account with two distinct security questions and hashed answers.
+     *
+     * @param username account name
+     * @param password initial password
+     * @param firstQuestion first question identifier
+     * @param firstAnswer answer to the first question
+     * @param secondQuestion second question identifier
+     * @param secondAnswer answer to the second question
+     */
+    public void createUser(String username, String password, int firstQuestion, String firstAnswer,
+            int secondQuestion, String secondAnswer) {
+        validateUsername(username);
+        validatePassword(password);
+        validateSecurityQuestions(firstQuestion, firstAnswer, secondQuestion, secondAnswer);
+
+        String passwordHash = hashPassword(password);
+        String firstAnswerHash = hashPassword(normalizeSecurityAnswer(firstAnswer));
+        String secondAnswerHash = hashPassword(normalizeSecurityAnswer(secondAnswer));
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO users(username, password_hash, security_question_1, "
+                             + "security_answer_1_hash, security_question_2, security_answer_2_hash) "
+                             + "VALUES (?, ?, ?, ?, ?, ?)")) {
+            statement.setString(1, username);
+            statement.setString(2, passwordHash);
+            statement.setInt(3, firstQuestion);
+            statement.setString(4, firstAnswerHash);
+            statement.setInt(5, secondQuestion);
+            statement.setString(6, secondAnswerHash);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw databaseException("Could not create user '" + username + "'", e);
+        }
+    }
+
+    /** Returns one of the account's configured questions, or {@code null} if none exist. */
+    public Integer getPasswordResetQuestion(String username) {
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT security_question_1, security_question_2 FROM users WHERE username = ?")) {
+            statement.setString(1, username);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return null;
+                }
+                int first = result.getInt("security_question_1");
+                if (result.wasNull()) {
+                    return null;
+                }
+                int second = result.getInt("security_question_2");
+                if (result.wasNull()) {
+                    return null;
+                }
+                return secureRandom.nextBoolean() ? first : second;
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not read password reset questions", e);
+        }
+    }
+
+    /** Verifies one configured recovery answer and rate-limits consecutive failures. */
+    public AuthenticationResult verifyPasswordResetAnswer(String username, int questionId, String answer) {
+        synchronized (authenticationLock) {
+            return verifyPasswordResetAnswerLocked(username, questionId, answer);
+        }
+    }
+
+    /**
+     * Commits a password reset after the client has received and saved the encrypted Vault export.
+     */
+    public AuthenticationResult resetPassword(String username, int questionId, String answer,
+            String newPassword, String migrationId) {
+        if (username == null || answer == null || newPassword == null || migrationId == null) {
+            return AuthenticationResult.INVALID_CREDENTIALS;
+        }
+        try {
+            java.util.UUID.fromString(migrationId);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("Invalid vault migration identifier", exception);
+        }
+
+        synchronized (authenticationLock) {
+            AuthenticationResult answerResult =
+                    verifyPasswordResetAnswerLocked(username, questionId, answer);
+            if (answerResult != AuthenticationResult.AUTHENTICATED) {
+                return answerResult;
+            }
+            validatePassword(newPassword);
+
+            try (Connection connection = openConnection();
+                 PreparedStatement update = connection.prepareStatement(
+                         "UPDATE users SET password_hash = ?, file_key_wrap = NULL, "
+                                 + "vault_migration_id = ?, failed_login_attempts = 0, locked_until = 0 "
+                                 + "WHERE username = ?")) {
+                update.setString(1, hashPassword(newPassword));
+                update.setString(2, migrationId);
+                update.setString(3, username);
+                return update.executeUpdate() == 0
+                        ? AuthenticationResult.INVALID_CREDENTIALS
+                        : AuthenticationResult.AUTHENTICATED;
+            } catch (SQLException e) {
+                throw databaseException("Could not reset password for '" + username + "'", e);
+            }
+        }
+    }
+
+    private AuthenticationResult verifyPasswordResetAnswerLocked(
+            String username, int questionId, String answer) {
+        if (username == null || answer == null || answer.isBlank()) {
+            return AuthenticationResult.INVALID_CREDENTIALS;
+        }
+        try (Connection connection = openConnection();
+             PreparedStatement select = connection.prepareStatement(
+                     "SELECT security_question_1, security_answer_1_hash, security_question_2, "
+                             + "security_answer_2_hash, reset_failed_attempts, reset_locked_until "
+                             + "FROM users WHERE username = ?")) {
+            select.setString(1, username);
+            try (ResultSet result = select.executeQuery()) {
+                if (!result.next()) {
+                    return AuthenticationResult.INVALID_CREDENTIALS;
+                }
+                long now = clock.millis();
+                long lockedUntil = result.getLong("reset_locked_until");
+                if (lockedUntil > now) {
+                    return AuthenticationResult.ACCOUNT_LOCKED;
+                }
+
+                int firstQuestion = result.getInt("security_question_1");
+                String firstHash = result.getString("security_answer_1_hash");
+                int secondQuestion = result.getInt("security_question_2");
+                String secondHash = result.getString("security_answer_2_hash");
+                String expectedHash = questionId == firstQuestion ? firstHash
+                        : questionId == secondQuestion ? secondHash : null;
+                if (expectedHash != null
+                        && verifyPassword(normalizeSecurityAnswer(answer), expectedHash)) {
+                    resetPasswordResetFailures(connection, username);
+                    return AuthenticationResult.AUTHENTICATED;
+                }
+
+                int previousFailures = result.getInt("reset_failed_attempts");
+                if (lockedUntil != 0 && lockedUntil <= now) {
+                    previousFailures = 0;
+                }
+                int failures = previousFailures + 1;
+                long nextLockedUntil = failures >= MAX_FAILED_LOGIN_ATTEMPTS
+                        ? now + LOCKOUT_DURATION_MILLIS
+                        : 0;
+                try (PreparedStatement update = connection.prepareStatement(
+                        "UPDATE users SET reset_failed_attempts = ?, reset_locked_until = ? "
+                                + "WHERE username = ?")) {
+                    update.setInt(1, failures);
+                    update.setLong(2, nextLockedUntil);
+                    update.setString(3, username);
+                    update.executeUpdate();
+                }
+                return nextLockedUntil == 0
+                        ? AuthenticationResult.INVALID_CREDENTIALS
+                        : AuthenticationResult.ACCOUNT_LOCKED;
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not verify password reset answer", e);
+        }
+    }
+
+    private void resetPasswordResetFailures(Connection connection, String username) throws SQLException {
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE users SET reset_failed_attempts = 0, reset_locked_until = 0 WHERE username = ?")) {
+            update.setString(1, username);
+            update.executeUpdate();
+        }
+    }
+
+    private static void validateSecurityQuestions(int firstQuestion, String firstAnswer,
+            int secondQuestion, String secondAnswer) {
+        if (!SecurityQuestions.isValidId(firstQuestion)
+                || !SecurityQuestions.isValidId(secondQuestion)
+                || firstQuestion == secondQuestion
+                || firstAnswer == null || firstAnswer.isBlank()
+                || secondAnswer == null || secondAnswer.isBlank()) {
+            throw new IllegalArgumentException("Choose two different security questions and provide both answers");
+        }
+    }
+
+    private static String normalizeSecurityAnswer(String answer) {
+        return Normalizer.normalize(answer.trim(), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+
+    /**
      * Creates a user only if the username is not already present.
      * Existing users keep their current password.
      *
@@ -166,73 +356,73 @@ class Authenticator {
         }
     }
 
-    /**
-     * Changes a password after verifying the current password and saves the
-     * client-encrypted file-key envelope without exposing the file key.
-     *
-     * @return the credential verification result
-     */
-    public AuthenticationResult changePassword(String username, String currentPassword,
-            String newPassword, byte[] wrappedFileKey) {
+    /** Verifies credentials and password policy before beginning a vault re-encryption. */
+    public AuthenticationResult preparePasswordChange(String username, String currentPassword,
+            String newPassword) {
         if (username == null || currentPassword == null || newPassword == null) {
             return AuthenticationResult.INVALID_CREDENTIALS;
         }
-        if (wrappedFileKey == null || wrappedFileKey.length != FileEncryption.WRAPPED_KEY_BYTES) {
-            throw new IllegalArgumentException("Invalid wrapped file key");
+        AuthenticationResult authentication = authenticateUser(username, currentPassword);
+        if (authentication == AuthenticationResult.AUTHENTICATED) {
+            validatePassword(newPassword);
+        }
+        return authentication;
+    }
+
+    /**
+     * Updates account credentials after all vault files have been re-encrypted and swapped.
+     *
+     * @param migrationId identifier recorded with the password update for crash recovery
+     * @return the credential verification result
+     */
+    public AuthenticationResult changePassword(String username, String currentPassword,
+            String newPassword, String migrationId) {
+        if (username == null || currentPassword == null || newPassword == null || migrationId == null) {
+            return AuthenticationResult.INVALID_CREDENTIALS;
+        }
+        try {
+            java.util.UUID.fromString(migrationId);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("Invalid vault migration identifier", exception);
         }
 
         synchronized (authenticationLock) {
-            long now = clock.millis();
+            AuthenticationResult authentication = authenticateUser(username, currentPassword);
+            if (authentication != AuthenticationResult.AUTHENTICATED) {
+                return authentication;
+            }
+            validatePassword(newPassword);
+
+            String newPasswordHash = hashPassword(newPassword);
             try (Connection connection = openConnection();
-                 PreparedStatement select = connection.prepareStatement(
-                         "SELECT password_hash, failed_login_attempts, locked_until "
-                                 + "FROM users WHERE username = ?")) {
-                select.setString(1, username);
-                try (ResultSet result = select.executeQuery()) {
-                    if (!result.next()) {
-                        return AuthenticationResult.INVALID_CREDENTIALS;
-                    }
-
-                    String storedHash = result.getString("password_hash");
-                    int attempts = result.getInt("failed_login_attempts");
-                    long lockedUntil = result.getLong("locked_until");
-                    if (lockedUntil > now) {
-                        return AuthenticationResult.ACCOUNT_LOCKED;
-                    }
-                    if (lockedUntil != 0) {
-                        resetLoginFailures(connection, username);
-                        attempts = 0;
-                    }
-
-                    if (storedHash == null || !verifyPassword(currentPassword, storedHash)) {
-                        attempts++;
-                        long newLockedUntil = attempts >= MAX_FAILED_LOGIN_ATTEMPTS
-                                ? now + LOCKOUT_DURATION_MILLIS
-                                : 0;
-                        updateLoginFailures(connection, username, attempts, newLockedUntil);
-                        return newLockedUntil == 0
-                                ? AuthenticationResult.INVALID_CREDENTIALS
-                                : AuthenticationResult.ACCOUNT_LOCKED;
-                    }
-                }
-
-                resetLoginFailures(connection, username);
-                validatePassword(newPassword);
-                String newPasswordHash = hashPassword(newPassword);
-                try (PreparedStatement update = connection.prepareStatement(
-                        "UPDATE users SET password_hash = ?, file_key_wrap = ?, "
-                                + "failed_login_attempts = 0, locked_until = 0 WHERE username = ?")) {
-                    update.setString(1, newPasswordHash);
-                    update.setBytes(2, wrappedFileKey);
-                    update.setString(3, username);
-                    if (update.executeUpdate() == 0) {
-                        return AuthenticationResult.INVALID_CREDENTIALS;
-                    }
+                 PreparedStatement update = connection.prepareStatement(
+                         "UPDATE users SET password_hash = ?, file_key_wrap = NULL, "
+                                 + "vault_migration_id = ?, failed_login_attempts = 0, locked_until = 0 "
+                                 + "WHERE username = ?")) {
+                update.setString(1, newPasswordHash);
+                update.setString(2, migrationId);
+                update.setString(3, username);
+                if (update.executeUpdate() == 0) {
+                    return AuthenticationResult.INVALID_CREDENTIALS;
                 }
                 return AuthenticationResult.AUTHENTICATED;
             } catch (SQLException e) {
                 throw databaseException("Could not change password for '" + username + "'", e);
             }
+        }
+    }
+
+    /** Returns the last committed vault re-encryption identifier, if any. */
+    public String getVaultMigrationId(String username) {
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT vault_migration_id FROM users WHERE username = ?")) {
+            statement.setString(1, username);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? result.getString("vault_migration_id") : null;
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not read the vault migration state", e);
         }
     }
 
@@ -367,13 +557,26 @@ class Authenticator {
                             + "password_hash TEXT, "
                             + "failed_login_attempts INTEGER NOT NULL DEFAULT 0, "
                             + "locked_until INTEGER NOT NULL DEFAULT 0, "
-                            + "file_key_wrap BLOB"
+                            + "file_key_wrap BLOB, "
+                            + "security_question_1 INTEGER, "
+                            + "security_answer_1_hash TEXT, "
+                            + "security_question_2 INTEGER, "
+                            + "security_answer_2_hash TEXT, "
+                            + "reset_failed_attempts INTEGER NOT NULL DEFAULT 0, "
+                            + "reset_locked_until INTEGER NOT NULL DEFAULT 0"
                             + ")");
             addColumnIfMissing(connection, "failed_login_attempts",
                     "INTEGER NOT NULL DEFAULT 0");
             addColumnIfMissing(connection, "locked_until",
                     "INTEGER NOT NULL DEFAULT 0");
             addColumnIfMissing(connection, "file_key_wrap", "BLOB");
+            addColumnIfMissing(connection, "vault_migration_id", "TEXT");
+            addColumnIfMissing(connection, "security_question_1", "INTEGER");
+            addColumnIfMissing(connection, "security_answer_1_hash", "TEXT");
+            addColumnIfMissing(connection, "security_question_2", "INTEGER");
+            addColumnIfMissing(connection, "security_answer_2_hash", "TEXT");
+            addColumnIfMissing(connection, "reset_failed_attempts", "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(connection, "reset_locked_until", "INTEGER NOT NULL DEFAULT 0");
         } catch (SQLException e) {
             throw databaseException("Could not initialize the user database", e);
         }

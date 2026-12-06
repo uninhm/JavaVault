@@ -12,6 +12,8 @@ import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.List;
 
@@ -117,6 +119,65 @@ class VaultTest {
         vault.delete("existing.bin");
         vault.receiveFile(filePacket("incoming.bin", new byte[3]), 100, 10);
         assertEquals(3, vault.getStorageUsageBytes());
+    }
+
+    @Test
+    void restoresOriginalVaultWhenPasswordCommitFails() throws Exception {
+        vault.addFile("file.bin", new byte[] {1, 2, 3});
+        String migrationId = java.util.UUID.randomUUID().toString();
+        Path staging = vault.createRekeyStagingDirectory(migrationId);
+        Files.write(staging.resolve("file.bin"), new byte[] {4, 5, 6});
+
+        AuthenticationResult result = vault.replaceRekeyedFiles(staging, migrationId,
+                () -> AuthenticationResult.INVALID_CREDENTIALS);
+
+        assertEquals(AuthenticationResult.INVALID_CREDENTIALS, result);
+        assertArrayEquals(new byte[] {1, 2, 3}, vault.getFileContent("file.bin"));
+        assertFalse(Files.exists(staging));
+        vault.discardRekeyStagingDirectory(staging);
+    }
+
+    @Test
+    void restoresVaultWhenPasswordResetCommitFails() throws Exception {
+        vault.addFile("file.bin", new byte[] {7, 8, 9});
+        String migrationId = java.util.UUID.randomUUID().toString();
+        Path staging = vault.createRekeyStagingDirectory(migrationId);
+
+        AuthenticationResult result = vault.clearAfterPasswordReset(staging, migrationId,
+                () -> AuthenticationResult.INVALID_CREDENTIALS);
+
+        assertEquals(AuthenticationResult.INVALID_CREDENTIALS, result);
+        assertArrayEquals(new byte[] {7, 8, 9}, vault.getFileContent("file.bin"));
+        vault.discardRekeyStagingDirectory(staging);
+    }
+
+    @Test
+    void recoversInterruptedVaultSwapAccordingToCommittedMigrationId() throws Exception {
+        vault.addFile("file.bin", new byte[] {1});
+        String migrationId = java.util.UUID.randomUUID().toString();
+        Path backup = tempDirectory.resolve(".javatvault-rekey-vault-" + migrationId + "-backup");
+        Path staging = vault.createRekeyStagingDirectory(migrationId);
+        Files.write(staging.resolve("file.bin"), new byte[] {2});
+        Files.move(vault.getPath(), backup, StandardCopyOption.ATOMIC_MOVE);
+        Files.move(staging, vault.getPath(), StandardCopyOption.ATOMIC_MOVE);
+
+        vault.recoverRekeyMigrations(null);
+
+        assertArrayEquals(new byte[] {1}, vault.getFileContent("file.bin"));
+        assertFalse(Files.exists(backup));
+
+        String committedId = java.util.UUID.randomUUID().toString();
+        Path committedBackup = tempDirectory.resolve(
+                ".javatvault-rekey-vault-" + committedId + "-backup");
+        Path committedStaging = vault.createRekeyStagingDirectory(committedId);
+        Files.write(committedStaging.resolve("file.bin"), new byte[] {3});
+        Files.move(vault.getPath(), committedBackup, StandardCopyOption.ATOMIC_MOVE);
+        Files.move(committedStaging, vault.getPath(), StandardCopyOption.ATOMIC_MOVE);
+
+        vault.recoverRekeyMigrations(committedId);
+
+        assertArrayEquals(new byte[] {3}, vault.getFileContent("file.bin"));
+        assertFalse(Files.exists(committedBackup));
     }
 
     private DataInputStream filePacket(String fileName, byte[] content) throws Exception {

@@ -6,6 +6,8 @@ import java.awt.Insets;
 import java.awt.GridLayout;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.util.List;
@@ -14,6 +16,7 @@ import java.util.Locale;
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -38,11 +41,13 @@ public class SSLClientGUI extends JFrame {
     private final JPasswordField passwordField = new JPasswordField("", 18);
     private final JButton connectButton = new JButton("Connect");
     private final JButton createAccountButton = new JButton("Create Account");
+    private final JButton resetPasswordButton = new JButton("Forgot your password ?");
     private final JButton uploadButton = new JButton("Upload");
     private final JButton downloadButton = new JButton("Download");
     private final JButton deleteButton = new JButton("Delete");
     private final JButton refreshButton = new JButton("Refresh");
     private final JButton changePasswordButton = new JButton("Change Password");
+    private final JButton exportDataButton = new JButton("Export Data");
     private final JButton logoutButton = new JButton("Log Out");
     private final DefaultListModel<String> fileListModel = new DefaultListModel<>();
     private final JList<String> fileList = new JList<>(fileListModel);
@@ -83,6 +88,8 @@ public class SSLClientGUI extends JFrame {
 
         constraints.gridy = 3;
         loginPanel.add(createAccountButton, constraints);
+        constraints.gridy = 4;
+        loginPanel.add(resetPasswordButton, constraints);
 
         fileList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         JPanel filesPanel = new JPanel(new BorderLayout(4, 4));
@@ -96,6 +103,7 @@ public class SSLClientGUI extends JFrame {
         buttonPanel.add(deleteButton);
         buttonPanel.add(refreshButton);
         buttonPanel.add(changePasswordButton);
+        buttonPanel.add(exportDataButton);
         buttonPanel.add(logoutButton);
         filesPanel.add(buttonPanel, BorderLayout.SOUTH);
 
@@ -120,11 +128,13 @@ public class SSLClientGUI extends JFrame {
 
         connectButton.addActionListener(event -> connect());
         createAccountButton.addActionListener(event -> createAccount());
+        resetPasswordButton.addActionListener(event -> resetPassword());
         refreshButton.addActionListener(event -> refreshFiles());
         uploadButton.addActionListener(event -> uploadFile());
         downloadButton.addActionListener(event -> downloadFile());
         deleteButton.addActionListener(event -> deleteFile());
         changePasswordButton.addActionListener(event -> changePassword());
+        exportDataButton.addActionListener(event -> exportData());
         logoutButton.addActionListener(event -> logout());
 
         addWindowListener(new java.awt.event.WindowAdapter() {
@@ -149,6 +159,7 @@ public class SSLClientGUI extends JFrame {
         deleteButton.setEnabled(enabled);
         refreshButton.setEnabled(enabled);
         changePasswordButton.setEnabled(enabled);
+        exportDataButton.setEnabled(enabled);
         logoutButton.setEnabled(enabled);
     }
 
@@ -221,6 +232,53 @@ public class SSLClientGUI extends JFrame {
         uploadProgressBar.setValue(0);
         uploadProgressBar.setVisible(false);
         status("Logged out.");
+    }
+
+    /** Exports the account name and encrypted vault files to a local ZIP archive. */
+    private void exportData() {
+        if (client == null) {
+            return;
+        }
+
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Export Vault Data");
+        chooser.setSelectedFile(new File(usernameField.getText().trim() + "-JavaVault-export.zip"));
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+
+        File selectedFile = chooser.getSelectedFile();
+        String fileName = selectedFile.getName();
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            selectedFile = new File(selectedFile.getParentFile(), fileName + ".zip");
+        }
+        Path archivePath = selectedFile.toPath();
+        if (Files.exists(archivePath)
+                && JOptionPane.showConfirmDialog(this, "Replace the existing archive?",
+                        "Confirm Export", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        setOperationsEnabled(false);
+        status("Exporting encrypted Vault data...");
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                client.exportData(archivePath);
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                setOperationsEnabled(true);
+                try {
+                    get();
+                    status("Encrypted Vault data exported to " + archivePath + ".");
+                } catch (Exception exception) {
+                    status("Export failed: " + exceptionMessage(exception));
+                }
+            }
+        }.execute();
     }
 
     /**
@@ -392,7 +450,7 @@ public class SSLClientGUI extends JFrame {
                 try {
                     ErrorCode result = get();
                     if (result == ErrorCode.SUCCESS) {
-                        status("Password changed. Your existing vault files remain available.");
+                        status("Password changed. All Vault files were re-encrypted with the new key.");
                     } else if (result == ErrorCode.AUTHENTICATION_FAILED) {
                         status("Password change failed: current password is incorrect.");
                     } else if (result == ErrorCode.ACCOUNT_LOCKED) {
@@ -509,6 +567,7 @@ public class SSLClientGUI extends JFrame {
     private void setButtonsEnabled(boolean enabled) {
         connectButton.setEnabled(enabled);
         createAccountButton.setEnabled(enabled);
+        resetPasswordButton.setEnabled(enabled);
         usernameField.setEnabled(enabled);
         passwordField.setEnabled(enabled);
     }
@@ -568,6 +627,11 @@ public class SSLClientGUI extends JFrame {
         JTextField newUsername = new JTextField(18);
         JPasswordField newPassword = new JPasswordField(18);
         JPasswordField confirmPassword = new JPasswordField(18);
+        JComboBox<SecurityQuestionOption> firstQuestion = createSecurityQuestionSelector();
+        JComboBox<SecurityQuestionOption> secondQuestion = createSecurityQuestionSelector();
+        secondQuestion.setSelectedIndex(1);
+        JPasswordField firstAnswer = new JPasswordField(18);
+        JPasswordField secondAnswer = new JPasswordField(18);
 
         JPanel panel = new JPanel(new GridBagLayout());
         GridBagConstraints constraints = new GridBagConstraints();
@@ -594,6 +658,30 @@ public class SSLClientGUI extends JFrame {
 
         constraints.gridx = 0;
         constraints.gridy = 3;
+        panel.add(new JLabel("Security question 1:"), constraints);
+        constraints.gridx = 1;
+        panel.add(firstQuestion, constraints);
+
+        constraints.gridx = 0;
+        constraints.gridy = 4;
+        panel.add(new JLabel("Answer 1:"), constraints);
+        constraints.gridx = 1;
+        panel.add(firstAnswer, constraints);
+
+        constraints.gridx = 0;
+        constraints.gridy = 5;
+        panel.add(new JLabel("Security question 2:"), constraints);
+        constraints.gridx = 1;
+        panel.add(secondQuestion, constraints);
+
+        constraints.gridx = 0;
+        constraints.gridy = 6;
+        panel.add(new JLabel("Answer 2:"), constraints);
+        constraints.gridx = 1;
+        panel.add(secondAnswer, constraints);
+
+        constraints.gridx = 0;
+        constraints.gridy = 7;
         constraints.gridwidth = 2;
         panel.add(new JLabel(PasswordPolicy.requirementsDescription()), constraints);
 
@@ -607,11 +695,33 @@ public class SSLClientGUI extends JFrame {
         String username = newUsername.getText().trim();
         char[] password = newPassword.getPassword();
         char[] confirmation = confirmPassword.getPassword();
+        char[] answer1 = firstAnswer.getPassword();
+        char[] answer2 = secondAnswer.getPassword();
+        SecurityQuestionOption question1 = (SecurityQuestionOption) firstQuestion.getSelectedItem();
+        SecurityQuestionOption question2 = (SecurityQuestionOption) secondQuestion.getSelectedItem();
 
+        if (question1 == null || question2 == null || question1.id() == question2.id()) {
+            status("Choose two different security questions.");
+            java.util.Arrays.fill(password, '\0');
+            java.util.Arrays.fill(confirmation, '\0');
+            java.util.Arrays.fill(answer1, '\0');
+            java.util.Arrays.fill(answer2, '\0');
+            return;
+        }
+        if (answer1.length == 0 || answer2.length == 0) {
+            status("Provide an answer for each security question.");
+            java.util.Arrays.fill(password, '\0');
+            java.util.Arrays.fill(confirmation, '\0');
+            java.util.Arrays.fill(answer1, '\0');
+            java.util.Arrays.fill(answer2, '\0');
+            return;
+        }
         if (!java.util.Arrays.equals(password, confirmation)) {
             status("Passwords do not match.");
             java.util.Arrays.fill(password, '\0');
             java.util.Arrays.fill(confirmation, '\0');
+            java.util.Arrays.fill(answer1, '\0');
+            java.util.Arrays.fill(answer2, '\0');
             return;
         }
 
@@ -621,6 +731,8 @@ public class SSLClientGUI extends JFrame {
             status(exception.getMessage());
             java.util.Arrays.fill(password, '\0');
             java.util.Arrays.fill(confirmation, '\0');
+            java.util.Arrays.fill(answer1, '\0');
+            java.util.Arrays.fill(answer2, '\0');
             return;
         }
 
@@ -633,7 +745,9 @@ public class SSLClientGUI extends JFrame {
             @Override
             protected ErrorCode doInBackground() throws Exception {
                 registrationClient = new SSLClient();
-                return registrationClient.createUser(username, new String(password));
+                return registrationClient.createUser(username, new String(password),
+                        question1.id(), new String(answer1),
+                        question2.id(), new String(answer2));
             }
 
             @Override
@@ -658,6 +772,8 @@ public class SSLClientGUI extends JFrame {
                 } finally {
                     java.util.Arrays.fill(password, '\0');
                     java.util.Arrays.fill(confirmation, '\0');
+                    java.util.Arrays.fill(answer1, '\0');
+                    java.util.Arrays.fill(answer2, '\0');
                     if (registrationClient != null) {
                         try {
                             registrationClient.close();
@@ -668,5 +784,188 @@ public class SSLClientGUI extends JFrame {
                 }
             }
         }.execute();
+    }
+
+    /** Starts password recovery after the user selects a local destination for the encrypted export. */
+    private void resetPassword() {
+        if (client != null) {
+            status("Log out before resetting the password.");
+            return;
+        }
+        String suggestedUsername = usernameField.getText().trim();
+        String username = JOptionPane.showInputDialog(this, "Username:",
+                suggestedUsername.isEmpty() ? "" : suggestedUsername);
+        if (username == null || username.isBlank()) {
+            return;
+        }
+        username = username.trim();
+        String resetUsername = username;
+
+        setButtonsEnabled(false);
+        status("Loading a security question...");
+        new SwingWorker<Result<Integer>, Void>() {
+            @Override
+            protected Result<Integer> doInBackground() throws Exception {
+                try (SSLClient resetClient = new SSLClient()) {
+                    return resetClient.getPasswordResetQuestion(resetUsername);
+                }
+            }
+
+            @Override
+            protected void done() {
+                setButtonsEnabled(true);
+                try {
+                    Result<Integer> question = get();
+                    if (question.errorCode() == ErrorCode.PASSWORD_RESET_NOT_CONFIGURED) {
+                        status("Password reset is unavailable because this account has no security questions.");
+                    } else if (question.errorCode() != ErrorCode.SUCCESS) {
+                        status("Could not load a security question: " + question.errorCode());
+                    } else {
+                        promptPasswordReset(resetUsername, question.data());
+                    }
+                } catch (Exception exception) {
+                    status("Could not load a security question: " + exceptionMessage(exception));
+                }
+            }
+        }.execute();
+    }
+
+    private void promptPasswordReset(String username, int questionId) {
+        JPasswordField answerField = new JPasswordField(20);
+        JPasswordField newPasswordField = new JPasswordField(20);
+        JPasswordField confirmPasswordField = new JPasswordField(20);
+        JPanel panel = new JPanel(new GridLayout(0, 1, 4, 4));
+        panel.add(new JLabel(SecurityQuestions.question(questionId)));
+        panel.add(answerField);
+        panel.add(new JLabel("New password:"));
+        panel.add(newPasswordField);
+        panel.add(new JLabel("Confirm new password:"));
+        panel.add(confirmPasswordField);
+        panel.add(new JLabel(PasswordPolicy.requirementsDescription()));
+
+        int answerResult = JOptionPane.showConfirmDialog(this, panel, "Reset Password",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (answerResult != JOptionPane.OK_OPTION) {
+            answerField.setText("");
+            newPasswordField.setText("");
+            confirmPasswordField.setText("");
+            return;
+        }
+
+        char[] securityAnswer = answerField.getPassword();
+        char[] newPassword = newPasswordField.getPassword();
+        char[] confirmation = confirmPasswordField.getPassword();
+        answerField.setText("");
+        newPasswordField.setText("");
+        confirmPasswordField.setText("");
+
+        if (securityAnswer.length == 0) {
+            clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
+            status("Enter the answer to the security question.");
+            return;
+        }
+        if (!java.util.Arrays.equals(newPassword, confirmation)) {
+            clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
+            status("The new passwords do not match.");
+            return;
+        }
+        try {
+            PasswordPolicy.validate(new String(newPassword));
+        } catch (IllegalArgumentException exception) {
+            clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
+            status(exception.getMessage());
+            return;
+        }
+        java.util.Arrays.fill(confirmation, '\0');
+
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Save Encrypted Vault Export");
+        chooser.setSelectedFile(new File(username + "-JavaVault-export.zip"));
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+            clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
+            return;
+        }
+        File selectedFile = chooser.getSelectedFile();
+        String fileName = selectedFile.getName();
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            selectedFile = new File(selectedFile.getParentFile(), fileName + ".zip");
+        }
+        Path archivePath = selectedFile.toPath();
+        if (Files.exists(archivePath)
+                && JOptionPane.showConfirmDialog(this, "Replace the existing archive?",
+                        "Confirm Export", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) {
+            clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
+            return;
+        }
+        int resetConfirmation = JOptionPane.showConfirmDialog(this,
+                "After the ZIP is saved, the server Vault will be cleared. Its files remain "
+                        + "encrypted with the password in use before this reset; the new password "
+                        + "will not decrypt them. Continue?",
+                "Confirm Password Reset", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (resetConfirmation != JOptionPane.YES_OPTION) {
+            clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
+            return;
+        }
+
+        setButtonsEnabled(false);
+        status("Creating the encrypted export and resetting the password...");
+        new SwingWorker<ErrorCode, Void>() {
+            @Override
+            protected ErrorCode doInBackground() throws Exception {
+                try (SSLClient resetClient = new SSLClient()) {
+                    return resetClient.resetPassword(username, questionId,
+                            new String(securityAnswer), new String(newPassword), archivePath);
+                }
+            }
+
+            @Override
+            protected void done() {
+                clearPasswordResetInputs(securityAnswer, newPassword, confirmation);
+                setButtonsEnabled(true);
+                try {
+                    ErrorCode result = get();
+                    if (result == ErrorCode.SUCCESS) {
+                        usernameField.setText(username);
+                        passwordField.setText("");
+                        status("Password reset. Your encrypted Vault export was saved to "
+                                + archivePath + ", and the server Vault was cleared.");
+                    } else if (result == ErrorCode.AUTHENTICATION_FAILED) {
+                        status("Password reset failed: the security answer is incorrect.");
+                    } else if (result == ErrorCode.ACCOUNT_LOCKED) {
+                        status("Password reset failed: too many incorrect answers; try again in 5 minutes.");
+                    } else if (result == ErrorCode.WEAK_PASSWORD) {
+                        status("Password reset failed: " + PasswordPolicy.requirementsDescription());
+                    } else {
+                        status("Password reset failed: " + result
+                                + ". The ZIP may have been saved; verify it before retrying.");
+                    }
+                } catch (Exception exception) {
+                    status("Password reset failed: " + exceptionMessage(exception)
+                            + ". Check whether the ZIP was created before retrying.");
+                }
+            }
+        }.execute();
+    }
+
+    private static void clearPasswordResetInputs(
+            char[] securityAnswer, char[] newPassword, char[] confirmation) {
+        java.util.Arrays.fill(securityAnswer, '\0');
+        java.util.Arrays.fill(newPassword, '\0');
+        java.util.Arrays.fill(confirmation, '\0');
+    }
+
+    private JComboBox<SecurityQuestionOption> createSecurityQuestionSelector() {
+        SecurityQuestionOption[] options = SecurityQuestions.all().entrySet().stream()
+                .sorted(java.util.Map.Entry.comparingByKey())
+                .map(entry -> new SecurityQuestionOption(entry.getKey(), entry.getValue()))
+                .toArray(SecurityQuestionOption[]::new);
+        return new JComboBox<>(options);
+    }
+
+    private record SecurityQuestionOption(int id, String label) {
+        @Override
+        public String toString() {
+            return label;
+        }
     }
 }

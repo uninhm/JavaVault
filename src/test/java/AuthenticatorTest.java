@@ -144,6 +144,53 @@ class AuthenticatorTest {
                 timedAuthenticator.authenticateUser("locked-user", "UpdatedPassword!456"));
     }
 
+    @Test
+    void rateLimitsPasswordResetSecurityAnswers() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        Authenticator timedAuthenticator = new Authenticator(databasePath, clock);
+        timedAuthenticator.createUser("recovery-user", "StrongRecovery!123",
+                SecurityQuestions.MOTHER_MAIDEN_NAME, "Example answer one",
+                SecurityQuestions.CHILDHOOD_FRIEND, "Example answer two");
+
+        int question = timedAuthenticator.getPasswordResetQuestion("recovery-user");
+        for (int attempt = 0; attempt < 4; attempt++) {
+            assertEquals(AuthenticationResult.INVALID_CREDENTIALS,
+                    timedAuthenticator.verifyPasswordResetAnswer("recovery-user", question, "wrong"));
+        }
+        assertEquals(AuthenticationResult.ACCOUNT_LOCKED,
+                timedAuthenticator.verifyPasswordResetAnswer("recovery-user", question, "wrong"));
+        assertEquals(AuthenticationResult.ACCOUNT_LOCKED,
+                timedAuthenticator.verifyPasswordResetAnswer(
+                        "recovery-user", question, "Example answer one"));
+
+        clock.advanceSeconds(5 * 60);
+        String correctAnswer = question == SecurityQuestions.MOTHER_MAIDEN_NAME
+                ? "example answer one" : "EXAMPLE ANSWER TWO";
+        assertEquals(AuthenticationResult.AUTHENTICATED,
+                timedAuthenticator.verifyPasswordResetAnswer("recovery-user", question, correctAnswer));
+    }
+
+    @Test
+    void storesSecurityAnswersAsHashes() throws Exception {
+        authenticator.createUser("recovery-user", "StrongRecovery!123",
+                SecurityQuestions.MOTHER_MAIDEN_NAME, "PlainAnswerOne!23",
+                SecurityQuestions.CHILDHOOD_FRIEND, "PlainAnswerTwo!45");
+
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + databasePath);
+             Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery(
+                     "SELECT security_answer_1_hash, security_answer_2_hash "
+                             + "FROM users WHERE username = 'recovery-user'")) {
+            assertTrue(result.next());
+            String firstHash = result.getString("security_answer_1_hash");
+            String secondHash = result.getString("security_answer_2_hash");
+            assertTrue(firstHash.startsWith("pbkdf2-sha256$"));
+            assertTrue(secondHash.startsWith("pbkdf2-sha256$"));
+            assertFalse(firstHash.contains("PlainAnswerOne!23"));
+            assertFalse(secondHash.contains("PlainAnswerTwo!45"));
+        }
+    }
+
     private static final class MutableClock extends Clock {
         private Instant currentInstant;
 
