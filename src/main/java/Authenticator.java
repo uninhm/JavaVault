@@ -213,9 +213,15 @@ class Authenticator {
                 update.setString(1, hashPassword(newPassword));
                 update.setString(2, migrationId);
                 update.setString(3, username);
-                return update.executeUpdate() == 0
-                        ? AuthenticationResult.INVALID_CREDENTIALS
-                        : AuthenticationResult.AUTHENTICATED;
+                if (update.executeUpdate() == 0) {
+                    return AuthenticationResult.INVALID_CREDENTIALS;
+                }
+                try (PreparedStatement deleteKeys = connection.prepareStatement(
+                        "DELETE FROM file_keys WHERE username = ?")) {
+                    deleteKeys.setString(1, username);
+                    deleteKeys.executeUpdate();
+                }
+                return AuthenticationResult.AUTHENTICATED;
             } catch (SQLException e) {
                 throw databaseException("Could not reset password for '" + username + "'", e);
             }
@@ -350,6 +356,11 @@ class Authenticator {
                 if (statement.executeUpdate() == 0) {
                     throw new IllegalArgumentException("User does not exist: " + username);
                 }
+                try (PreparedStatement deleteKeys = connection.prepareStatement(
+                        "DELETE FROM file_keys WHERE username = ?")) {
+                    deleteKeys.setString(1, username);
+                    deleteKeys.executeUpdate();
+                }
             } catch (SQLException e) {
                 throw databaseException("Could not update password for '" + username + "'", e);
             }
@@ -377,6 +388,13 @@ class Authenticator {
      */
     public AuthenticationResult changePassword(String username, String currentPassword,
             String newPassword, String migrationId) {
+        return changePassword(username, currentPassword, newPassword, migrationId, null);
+    }
+
+    /** Updates credentials and replaces per-file key envelopes atomically. */
+    public AuthenticationResult changePassword(String username, String currentPassword,
+            String newPassword, String migrationId,
+            java.util.Map<String, byte[]> wrappedFileKeys) {
         if (username == null || currentPassword == null || newPassword == null || migrationId == null) {
             return AuthenticationResult.INVALID_CREDENTIALS;
         }
@@ -404,6 +422,28 @@ class Authenticator {
                 update.setString(3, username);
                 if (update.executeUpdate() == 0) {
                     return AuthenticationResult.INVALID_CREDENTIALS;
+                }
+                try (PreparedStatement deleteKeys = connection.prepareStatement(
+                        "DELETE FROM file_keys WHERE username = ?")) {
+                    deleteKeys.setString(1, username);
+                    deleteKeys.executeUpdate();
+                }
+                if (wrappedFileKeys != null) {
+                    try (PreparedStatement insertKey = connection.prepareStatement(
+                            "INSERT INTO file_keys(username, filename, wrapped_key) "
+                                    + "VALUES (?, ?, ?)")) {
+                        for (java.util.Map.Entry<String, byte[]> entry : wrappedFileKeys.entrySet()) {
+                            if (entry.getKey() == null || entry.getValue() == null
+                                    || entry.getValue().length != FileEncryption.WRAPPED_KEY_BYTES) {
+                                throw new IllegalArgumentException("Invalid wrapped file key");
+                            }
+                            insertKey.setString(1, username);
+                            insertKey.setString(2, entry.getKey());
+                            insertKey.setBytes(3, entry.getValue());
+                            insertKey.addBatch();
+                        }
+                        insertKey.executeBatch();
+                    }
                 }
                 return AuthenticationResult.AUTHENTICATED;
             } catch (SQLException e) {
@@ -437,6 +477,66 @@ class Authenticator {
             }
         } catch (SQLException e) {
             throw databaseException("Could not read the wrapped file key", e);
+        }
+    }
+
+    /**
+     * Saves the client-wrapped encryption key for one account file.
+     *
+     * @param username account name
+     * @param filename vault file name
+     * @param wrappedFileKey client-generated key envelope
+     */
+    public void saveWrappedFileKey(String username, String filename, byte[] wrappedFileKey) {
+        if (username == null || filename == null || filename.isBlank()
+                || wrappedFileKey == null
+                || wrappedFileKey.length != FileEncryption.WRAPPED_KEY_BYTES) {
+            throw new IllegalArgumentException("Invalid wrapped file key");
+        }
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO file_keys(username, filename, wrapped_key) VALUES (?, ?, ?) "
+                             + "ON CONFLICT(username, filename) DO UPDATE SET wrapped_key = excluded.wrapped_key")) {
+            statement.setString(1, username);
+            statement.setString(2, filename);
+            statement.setBytes(3, wrappedFileKey);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw databaseException("Could not save the wrapped file key", e);
+        }
+    }
+
+    /** Returns the client-wrapped encryption key for one account file, if present. */
+    public byte[] getWrappedFileKey(String username, String filename) {
+        if (username == null || filename == null || filename.isBlank()) {
+            return null;
+        }
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT wrapped_key FROM file_keys WHERE username = ? AND filename = ?")) {
+            statement.setString(1, username);
+            statement.setString(2, filename);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? result.getBytes("wrapped_key") : null;
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not read the wrapped file key", e);
+        }
+    }
+
+    /** Deletes the wrapped encryption key associated with one account file. */
+    public void deleteWrappedFileKey(String username, String filename) {
+        if (username == null || filename == null) {
+            return;
+        }
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "DELETE FROM file_keys WHERE username = ? AND filename = ?")) {
+            statement.setString(1, username);
+            statement.setString(2, filename);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw databaseException("Could not delete the wrapped file key", e);
         }
     }
 
@@ -577,6 +677,14 @@ class Authenticator {
             addColumnIfMissing(connection, "security_answer_2_hash", "TEXT");
             addColumnIfMissing(connection, "reset_failed_attempts", "INTEGER NOT NULL DEFAULT 0");
             addColumnIfMissing(connection, "reset_locked_until", "INTEGER NOT NULL DEFAULT 0");
+            statement.executeUpdate(
+                    "CREATE TABLE IF NOT EXISTS file_keys ("
+                            + "username TEXT NOT NULL, "
+                            + "filename TEXT NOT NULL, "
+                            + "wrapped_key BLOB NOT NULL, "
+                            + "PRIMARY KEY(username, filename), "
+                            + "FOREIGN KEY(username) REFERENCES users(username) ON DELETE CASCADE"
+                            + ")");
         } catch (SQLException e) {
             throw databaseException("Could not initialize the user database", e);
         }

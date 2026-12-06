@@ -163,9 +163,13 @@ public class SSLClient implements AutoCloseable {
             return ErrorCode.FILE_TOO_LARGE;
         }
 
-        Path encrypted = FileEncryption.encrypt(file.toPath(), fileEncryptionKey,
-                value -> progress.accept(value / 2));
+        javax.crypto.SecretKey fileKey = FileEncryption.generateFileKey();
+        byte[] wrappedFileKey = null;
+        Path encrypted = null;
         try {
+            encrypted = FileEncryption.encrypt(file.toPath(), fileKey,
+                    value -> progress.accept(value / 2));
+            wrappedFileKey = FileEncryption.wrapFileKey(fileKey, fileEncryptionKey);
             long encryptedSize = Files.size(encrypted);
             if (encryptedSize - FileEncryption.ENVELOPE_OVERHEAD_BYTES > AppConfig.maxFileSizeBytes()) {
                 return ErrorCode.FILE_TOO_LARGE;
@@ -174,12 +178,22 @@ public class SSLClient implements AutoCloseable {
                 throw new java.io.IOException("File exceeds transfer format limits");
             }
             out.writeInt(OperationCode.SEND_FILE.getCode());
+            out.writeInt(wrappedFileKey.length);
+            out.write(wrappedFileKey);
             out.flush();
             progress.accept(50);
             new FileSender(out).send(encrypted.toFile(), file.getName(),
                     value -> progress.accept(50 + value / 2));
+        } catch (GeneralSecurityException exception) {
+            throw new java.io.IOException("Could not protect the file encryption key", exception);
         } finally {
-            Files.deleteIfExists(encrypted);
+            if (encrypted != null) {
+                Files.deleteIfExists(encrypted);
+            }
+            if (wrappedFileKey != null) {
+                java.util.Arrays.fill(wrappedFileKey, (byte) 0);
+            }
+            java.util.Arrays.fill(fileKey.getEncoded(), (byte) 0);
         }
         out.flush();
         return ErrorCode.fromCode(in.readInt());
@@ -208,9 +222,9 @@ public class SSLClient implements AutoCloseable {
             Path transferDirectory = Files.createTempDirectory(destination,
                     ".javatvault-transfer-");
             try {
-                Path encryptedFile = receiveEncryptedFile(fileName, transferDirectory);
-                FileEncryption.decrypt(encryptedFile, destination,
-                        fileName, fileEncryptionKey);
+                ReceivedEncryptedFile received = receiveEncryptedFile(fileName, transferDirectory);
+                FileEncryption.decrypt(received.path(), destination,
+                        fileName, received.fileKey());
             } finally {
                 deleteDirectoryContents(transferDirectory);
             }
@@ -357,13 +371,31 @@ public class SSLClient implements AutoCloseable {
         return ErrorCode.fromCode(in.readInt());
     }
 
-    private Path receiveEncryptedFile(String expectedFileName, Path destinationDirectory)
+    private ReceivedEncryptedFile receiveEncryptedFile(String expectedFileName, Path destinationDirectory)
             throws java.io.IOException {
+        int wrappedKeyLength = in.readInt();
+        byte[] wrappedKey = null;
+        SecretKey receivedFileKey = fileEncryptionKey;
+        if (wrappedKeyLength != -1) {
+            if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
+                throw new java.io.IOException("Server returned an invalid wrapped file key");
+            }
+            wrappedKey = new byte[wrappedKeyLength];
+            in.readFully(wrappedKey);
+            try {
+                receivedFileKey = FileEncryption.unwrapFileKey(wrappedKey, fileEncryptionKey);
+            } catch (GeneralSecurityException exception) {
+                throw new java.io.IOException("Could not unwrap the file encryption key", exception);
+            } finally {
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            }
+        }
         String receivedFileName = new FileReceiver(in).receive(destinationDirectory);
         if (!receivedFileName.equals(expectedFileName)) {
             throw new java.io.IOException("Server returned a different file name");
         }
-        return destinationDirectory.resolve(receivedFileName);
+        return new ReceivedEncryptedFile(
+                destinationDirectory.resolve(receivedFileName), receivedFileKey);
     }
 
     private static void writeZipEntry(ZipOutputStream zip, String name, byte[] contents)
@@ -470,6 +502,7 @@ public class SSLClient implements AutoCloseable {
         Path transferDirectory = null;
         Path plaintextDirectory = null;
         Path encryptedDirectory = null;
+        java.util.Map<String, byte[]> rewrappedFileKeys = new java.util.HashMap<>();
         boolean requestStarted = false;
         try {
             SecretKey newFileKey = FileEncryption.deriveKey(authenticatedUsername, newPassword);
@@ -493,7 +526,8 @@ public class SSLClient implements AutoCloseable {
                     throw new java.io.IOException(
                             "Could not prepare vault file '" + fileName + "': " + response);
                 }
-                Path oldCiphertext = receiveEncryptedFile(fileName, transferDirectory);
+                ReceivedEncryptedFile received = receiveEncryptedFile(fileName, transferDirectory);
+                Path oldCiphertext = received.path();
                 if (!FileEncryption.hasEncryptionHeader(oldCiphertext)) {
                     throw new java.io.IOException(
                             "Cannot change password while unencrypted legacy file '" + fileName + "' exists");
@@ -501,15 +535,24 @@ public class SSLClient implements AutoCloseable {
 
                 Path plaintext = plaintextDirectory.resolve(fileName);
                 Path newCiphertext = null;
+                SecretKey newFileKeyForFile = null;
+                byte[] rewrappedFileKey = null;
                 try {
-                    FileEncryption.decrypt(oldCiphertext, plaintextDirectory, fileName, fileEncryptionKey);
-                    newCiphertext = FileEncryption.encrypt(plaintext, newFileKey);
+                    FileEncryption.decrypt(oldCiphertext, plaintextDirectory, fileName,
+                            received.fileKey());
+                    newFileKeyForFile = FileEncryption.generateFileKey();
+                    newCiphertext = FileEncryption.encrypt(plaintext, newFileKeyForFile);
+                    rewrappedFileKey = FileEncryption.wrapFileKey(newFileKeyForFile, newFileKey);
+                    rewrappedFileKeys.put(fileName, rewrappedFileKey);
                     Files.copy(newCiphertext, encryptedDirectory.resolve(fileName));
                 } finally {
                     Files.deleteIfExists(oldCiphertext);
                     Files.deleteIfExists(plaintext);
                     if (newCiphertext != null) {
                         Files.deleteIfExists(newCiphertext);
+                    }
+                    if (newFileKeyForFile != null) {
+                        java.util.Arrays.fill(newFileKeyForFile.getEncoded(), (byte) 0);
                     }
                 }
             }
@@ -526,6 +569,9 @@ public class SSLClient implements AutoCloseable {
 
             out.writeInt(files.data().size());
             for (String fileName : files.data()) {
+                byte[] rewrappedFileKey = rewrappedFileKeys.get(fileName);
+                out.writeInt(rewrappedFileKey.length);
+                out.write(rewrappedFileKey);
                 new FileSender(out).send(encryptedDirectory.resolve(fileName).toFile(), fileName);
             }
             out.flush();
@@ -546,6 +592,9 @@ public class SSLClient implements AutoCloseable {
             }
             throw exception;
         } finally {
+            for (byte[] wrappedKey : rewrappedFileKeys.values()) {
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            }
             try {
                 if (transferDirectory != null) {
                     deleteDirectoryContents(transferDirectory);
@@ -628,6 +677,9 @@ public class SSLClient implements AutoCloseable {
         out.writeUTF(secondAnswer);
         out.flush();
         return ErrorCode.fromCode(in.readInt());
+    }
+
+    private record ReceivedEncryptedFile(Path path, SecretKey fileKey) {
     }
 
     /** Closes the connection streams and the underlying TLS socket, if present. */

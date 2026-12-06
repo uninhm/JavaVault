@@ -78,6 +78,16 @@ class FileEncryptionTest {
     }
 
     @Test
+    void generatesIndependentRandomKeysForEachFile() {
+        SecretKey first = FileEncryption.generateFileKey();
+        SecretKey second = FileEncryption.generateFileKey();
+
+        assertTrue(first.getEncoded().length == 24);
+        assertTrue(second.getEncoded().length == 24);
+        assertFalse(Arrays.equals(first.getEncoded(), second.getEncoded()));
+    }
+
+    @Test
     void wrapsExistingFileKeyForNewPasswordAndRejectsWrongPassword() throws Exception {
         SecretKey fileKey = FileEncryption.deriveKey("alice", "OriginalPassword!123");
         SecretKey newPasswordKey = FileEncryption.deriveKey("alice", "ReplacementPassword!456");

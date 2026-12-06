@@ -48,6 +48,21 @@ final class FileEncryption {
     }
 
     /**
+     * Generates a fresh random AES-192 key for encrypting one vault file.
+     *
+     * @return a newly generated file encryption key
+     */
+    static SecretKey generateFileKey() {
+        byte[] keyBytes = new byte[KEY_BITS / Byte.SIZE];
+        RANDOM.nextBytes(keyBytes);
+        try {
+            return new SecretKeySpec(keyBytes, "AES");
+        } finally {
+            Arrays.fill(keyBytes, (byte) 0);
+        }
+    }
+
+    /**
      * Derives the account's AES-192 key without transmitting or persisting it.
      *
      * @param username account name used to separate keys between accounts

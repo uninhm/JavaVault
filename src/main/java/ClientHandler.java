@@ -182,9 +182,34 @@ public class ClientHandler implements Runnable {
             return;
         }
 
+        int wrappedKeyLength = in.readInt();
+        if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
+            try {
+                FileReceiver.discardPacket(in, AppConfig.maxFileSizeBytes()
+                        + FileEncryption.ENVELOPE_OVERHEAD_BYTES);
+            } catch (IOException ignored) {
+            }
+            audit("UPLOAD", ErrorCode.INVALID_OPERATION, null);
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+            out.flush();
+            return;
+        }
+        byte[] wrappedKey = new byte[wrappedKeyLength];
+        in.readFully(wrappedKey);
+
         try {
             long maxEncryptedSize = AppConfig.maxFileSizeBytes() + FileEncryption.ENVELOPE_OVERHEAD_BYTES;
             String fileName = vault.receiveFile(in, maxEncryptedSize, AppConfig.maxVaultStorageBytes());
+            try {
+                new Authenticator().saveWrappedFileKey(username, fileName, wrappedKey);
+            } catch (IllegalArgumentException | IllegalStateException exception) {
+                vault.delete(fileName);
+                audit("UPLOAD", ErrorCode.INTERNAL_SERVER_ERROR, fileName);
+                out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+                out.flush();
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+                return;
+            }
             audit("UPLOAD", ErrorCode.SUCCESS, fileName);
             out.writeInt(ErrorCode.SUCCESS.getCode());
         } catch (StorageQuotaExceededException e) {
@@ -202,6 +227,8 @@ public class ClientHandler implements Runnable {
         } catch (IOException e) {
             audit("UPLOAD", ErrorCode.INTERNAL_SERVER_ERROR, null);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        } finally {
+            java.util.Arrays.fill(wrappedKey, (byte) 0);
         }
         out.flush();
     }
@@ -335,10 +362,20 @@ public class ClientHandler implements Runnable {
         }
         ErrorCode transferResult = ErrorCode.SUCCESS;
         long stagedBytes = 0;
+        java.util.Map<String, byte[]> wrappedFileKeys = new java.util.HashMap<>();
         try {
             long maximumEncryptedFileSize = AppConfig.maxFileSizeBytes()
                     + FileEncryption.ENVELOPE_OVERHEAD_BYTES;
             for (int i = 0; i < fileCount; i++) {
+                int wrappedKeyLength = in.readInt();
+                if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
+                    transferResult = ErrorCode.INVALID_OPERATION;
+                }
+                byte[] wrappedKey = wrappedKeyLength == FileEncryption.WRAPPED_KEY_BYTES
+                        ? new byte[wrappedKeyLength] : null;
+                if (wrappedKey != null) {
+                    in.readFully(wrappedKey);
+                }
                 if (transferResult != ErrorCode.SUCCESS) {
                     FileReceiver.discardPacket(in, maximumEncryptedFileSize);
                     continue;
@@ -348,6 +385,7 @@ public class ClientHandler implements Runnable {
                 long allowedFileSize = Math.min(maximumEncryptedFileSize, remainingQuota);
                 try {
                     String fileName = new FileReceiver(in, allowedFileSize).receive(staging);
+                    wrappedFileKeys.put(fileName, wrappedKey);
                     java.nio.file.Path stagedFile = staging.resolve(fileName);
                     if (!FileEncryption.hasEncryptionHeader(stagedFile)) {
                         transferResult = ErrorCode.INVALID_OPERATION;
@@ -384,7 +422,8 @@ public class ClientHandler implements Runnable {
                 }
                 committed = vault.replaceRekeyedFiles(staging, migrationId,
                         () -> authenticator.changePassword(
-                                username, currentPassword, newPassword, migrationId));
+                                username, currentPassword, newPassword, migrationId,
+                                wrappedFileKeys));
             } catch (StorageQuotaExceededException exception) {
                 throw exception;
             } catch (IOException exception) {
@@ -414,6 +453,9 @@ public class ClientHandler implements Runnable {
             audit("CHANGE_PASSWORD", ErrorCode.INTERNAL_SERVER_ERROR, null);
             replyForPasswordChange(out, ErrorCode.INTERNAL_SERVER_ERROR);
         } finally {
+            for (byte[] wrappedKey : wrappedFileKeys.values()) {
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            }
             vault.discardRekeyStagingDirectory(staging);
         }
     }
@@ -475,7 +517,21 @@ public class ClientHandler implements Runnable {
                 return;
             }
 
+            byte[] wrappedKey;
+            try {
+                wrappedKey = new Authenticator().getWrappedFileKey(username, fileName);
+            } catch (IllegalStateException exception) {
+                audit("DOWNLOAD", ErrorCode.INTERNAL_SERVER_ERROR, fileName);
+                out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+                out.flush();
+                return;
+            }
             out.writeInt(ErrorCode.SUCCESS.getCode());
+            out.writeInt(wrappedKey == null ? -1 : wrappedKey.length);
+            if (wrappedKey != null) {
+                out.write(wrappedKey);
+                java.util.Arrays.fill(wrappedKey, (byte) 0);
+            }
             out.flush();
             try {
                 new FileSender(out).send(file);
@@ -506,6 +562,7 @@ public class ClientHandler implements Runnable {
         String fileName = in.readUTF();
         try {
             vault.delete(fileName);
+            new Authenticator().deleteWrappedFileKey(username, fileName);
             audit("DELETE", ErrorCode.SUCCESS, fileName);
             out.writeInt(ErrorCode.SUCCESS.getCode());
         } catch (IllegalArgumentException e) {
@@ -514,6 +571,9 @@ public class ClientHandler implements Runnable {
         } catch (NoSuchFileException e) {
             audit("DELETE", ErrorCode.FILE_NOT_FOUND, fileName);
             out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
+        } catch (IllegalStateException e) {
+            audit("DELETE", ErrorCode.INTERNAL_SERVER_ERROR, fileName);
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
         } catch (IOException e) {
             audit("DELETE", ErrorCode.INTERNAL_SERVER_ERROR, fileName);
             out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
