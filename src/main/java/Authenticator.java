@@ -367,6 +367,31 @@ class Authenticator {
         }
     }
 
+    /** Changes an account password without changing any vault file encryption keys. */
+    public AuthenticationResult changePassword(String username, String currentPassword,
+            String newPassword) {
+        AuthenticationResult authentication = authenticateUser(username, currentPassword);
+        if (authentication != AuthenticationResult.AUTHENTICATED) {
+            return authentication;
+        }
+        validatePassword(newPassword);
+        synchronized (authenticationLock) {
+            String newPasswordHash = hashPassword(newPassword);
+            try (Connection connection = openConnection();
+                 PreparedStatement update = connection.prepareStatement(
+                         "UPDATE users SET password_hash = ?, failed_login_attempts = 0, "
+                                 + "locked_until = 0 WHERE username = ?")) {
+                update.setString(1, newPasswordHash);
+                update.setString(2, username);
+                return update.executeUpdate() == 0
+                        ? AuthenticationResult.INVALID_CREDENTIALS
+                        : AuthenticationResult.AUTHENTICATED;
+            } catch (SQLException e) {
+                throw databaseException("Could not change password for '" + username + "'", e);
+            }
+        }
+    }
+
     /** Verifies credentials and password policy before beginning a vault re-encryption. */
     public AuthenticationResult preparePasswordChange(String username, String currentPassword,
             String newPassword) {
@@ -434,7 +459,7 @@ class Authenticator {
                                     + "VALUES (?, ?, ?)")) {
                         for (java.util.Map.Entry<String, byte[]> entry : wrappedFileKeys.entrySet()) {
                             if (entry.getKey() == null || entry.getValue() == null
-                                    || entry.getValue().length != FileEncryption.WRAPPED_KEY_BYTES) {
+                                    || entry.getValue().length != FileEncryption.RSA_WRAPPED_KEY_BYTES) {
                                 throw new IllegalArgumentException("Invalid wrapped file key");
                             }
                             insertKey.setString(1, username);
@@ -466,6 +491,41 @@ class Authenticator {
         }
     }
 
+    /** Saves the user's RSA public key in DER-encoded X.509 form. */
+    public void savePublicKey(String username, byte[] publicKey) {
+        if (username == null || publicKey == null || publicKey.length == 0) {
+            throw new IllegalArgumentException("Invalid public key");
+        }
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE users SET public_key = ? WHERE username = ?")) {
+            statement.setBytes(1, publicKey);
+            statement.setString(2, username);
+            if (statement.executeUpdate() == 0) {
+                throw new IllegalArgumentException("User does not exist: " + username);
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not save the public key", e);
+        }
+    }
+
+    /** Returns the user's RSA public key in DER-encoded X.509 form, if registered. */
+    public byte[] getPublicKey(String username) {
+        if (username == null) {
+            return null;
+        }
+        try (Connection connection = openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT public_key FROM users WHERE username = ?")) {
+            statement.setString(1, username);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? result.getBytes("public_key") : null;
+            }
+        } catch (SQLException e) {
+            throw databaseException("Could not read the public key", e);
+        }
+    }
+
     /** Returns the client-encrypted file-key envelope for an account, if present. */
     public byte[] getWrappedFileKey(String username) {
         try (Connection connection = openConnection();
@@ -490,7 +550,7 @@ class Authenticator {
     public void saveWrappedFileKey(String username, String filename, byte[] wrappedFileKey) {
         if (username == null || filename == null || filename.isBlank()
                 || wrappedFileKey == null
-                || wrappedFileKey.length != FileEncryption.WRAPPED_KEY_BYTES) {
+                || wrappedFileKey.length != FileEncryption.RSA_WRAPPED_KEY_BYTES) {
             throw new IllegalArgumentException("Invalid wrapped file key");
         }
         try (Connection connection = openConnection();
@@ -662,6 +722,7 @@ class Authenticator {
                             + "security_answer_1_hash TEXT, "
                             + "security_question_2 INTEGER, "
                             + "security_answer_2_hash TEXT, "
+                            + "public_key BLOB, "
                             + "reset_failed_attempts INTEGER NOT NULL DEFAULT 0, "
                             + "reset_locked_until INTEGER NOT NULL DEFAULT 0"
                             + ")");
@@ -671,6 +732,7 @@ class Authenticator {
                     "INTEGER NOT NULL DEFAULT 0");
             addColumnIfMissing(connection, "file_key_wrap", "BLOB");
             addColumnIfMissing(connection, "vault_migration_id", "TEXT");
+            addColumnIfMissing(connection, "public_key", "BLOB");
             addColumnIfMissing(connection, "security_question_1", "INTEGER");
             addColumnIfMissing(connection, "security_answer_1_hash", "TEXT");
             addColumnIfMissing(connection, "security_question_2", "INTEGER");

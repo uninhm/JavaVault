@@ -9,7 +9,9 @@ public enum OperationCode {
     GET_WRAPPED_FILE_KEY(7),
     CHANGE_PASSWORD(8),
     GET_PASSWORD_RESET_QUESTION(9),
-    RESET_PASSWORD(10);
+    RESET_PASSWORD(10),
+    SAVE_PUBLIC_KEY(11),
+    GET_PUBLIC_KEY(12);
 
     private final int code;
 

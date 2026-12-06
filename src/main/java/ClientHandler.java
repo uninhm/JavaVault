@@ -107,6 +107,8 @@ public class ClientHandler implements Runnable {
             case 8 -> handleChangePassword(in, out);
             case 9 -> handleGetPasswordResetQuestion(in, out);
             case 10 -> handlePasswordReset(in, out);
+            case 11 -> handleSavePublicKey(in, out);
+            case 12 -> handleGetPublicKey(out);
             default -> {
                 System.err.println("Unknown operation: " + operation);
                 handleUnknownOperation(in, out);
@@ -183,7 +185,7 @@ public class ClientHandler implements Runnable {
         }
 
         int wrappedKeyLength = in.readInt();
-        if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
+        if (wrappedKeyLength != FileEncryption.RSA_WRAPPED_KEY_BYTES) {
             try {
                 FileReceiver.discardPacket(in, AppConfig.maxFileSizeBytes()
                         + FileEncryption.ENVELOPE_OVERHEAD_BYTES);
@@ -312,139 +314,18 @@ public class ClientHandler implements Runnable {
             replyForPasswordChange(out, ErrorCode.NOT_AUTHENTICATED);
             return;
         }
-
         String currentPassword = in.readUTF();
         String newPassword = in.readUTF();
         Authenticator authenticator = new Authenticator();
-        AuthenticationResult prepared;
         try {
-            prepared = authenticator.preparePasswordChange(username, currentPassword, newPassword);
-        } catch (IllegalArgumentException exception) {
-            ErrorCode result = passwordPolicyError(exception);
-            audit("CHANGE_PASSWORD", result, null);
-            replyForPasswordChange(out, result);
-            return;
-        } catch (IllegalStateException exception) {
-            audit("CHANGE_PASSWORD", ErrorCode.INTERNAL_SERVER_ERROR, null);
-            replyForPasswordChange(out, ErrorCode.INTERNAL_SERVER_ERROR);
-            return;
-        }
-
-        if (prepared != AuthenticationResult.AUTHENTICATED) {
-            ErrorCode result = prepared == AuthenticationResult.ACCOUNT_LOCKED
-                    ? ErrorCode.ACCOUNT_LOCKED
-                    : ErrorCode.AUTHENTICATION_FAILED;
-            audit("CHANGE_PASSWORD", result, null);
-            replyForPasswordChange(out, result);
-            return;
-        }
-
-        replyForPasswordChange(out, ErrorCode.SUCCESS);
-        int fileCount = in.readInt();
-        java.util.List<String> originalFiles = vault.listFiles();
-        if (fileCount < 0 || fileCount > 100_000 || fileCount != originalFiles.size()) {
-            audit("CHANGE_PASSWORD", ErrorCode.INVALID_OPERATION, "file-count-mismatch");
-            replyForPasswordChange(out, ErrorCode.INVALID_OPERATION);
-            throw new IOException("Invalid re-encrypted vault file count");
-        }
-
-        String migrationId = java.util.UUID.randomUUID().toString();
-        java.nio.file.Path staging;
-        try {
-            synchronized (vault.operationLock()) {
-                vault.recoverRekeyMigrations(authenticator.getVaultMigrationId(username));
-                staging = vault.createRekeyStagingDirectory(migrationId);
-            }
-        } catch (IOException | IllegalStateException exception) {
-            audit("CHANGE_PASSWORD", ErrorCode.INTERNAL_SERVER_ERROR, null);
-            replyForPasswordChange(out, ErrorCode.INTERNAL_SERVER_ERROR);
-            return;
-        }
-        ErrorCode transferResult = ErrorCode.SUCCESS;
-        long stagedBytes = 0;
-        java.util.Map<String, byte[]> wrappedFileKeys = new java.util.HashMap<>();
-        try {
-            long maximumEncryptedFileSize = AppConfig.maxFileSizeBytes()
-                    + FileEncryption.ENVELOPE_OVERHEAD_BYTES;
-            for (int i = 0; i < fileCount; i++) {
-                int wrappedKeyLength = in.readInt();
-                if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
-                    transferResult = ErrorCode.INVALID_OPERATION;
-                }
-                byte[] wrappedKey = wrappedKeyLength == FileEncryption.WRAPPED_KEY_BYTES
-                        ? new byte[wrappedKeyLength] : null;
-                if (wrappedKey != null) {
-                    in.readFully(wrappedKey);
-                }
-                if (transferResult != ErrorCode.SUCCESS) {
-                    FileReceiver.discardPacket(in, maximumEncryptedFileSize);
-                    continue;
-                }
-                long remainingQuota = Math.max(0,
-                        AppConfig.maxVaultStorageBytes() - stagedBytes);
-                long allowedFileSize = Math.min(maximumEncryptedFileSize, remainingQuota);
-                try {
-                    String fileName = new FileReceiver(in, allowedFileSize).receive(staging);
-                    wrappedFileKeys.put(fileName, wrappedKey);
-                    java.nio.file.Path stagedFile = staging.resolve(fileName);
-                    if (!FileEncryption.hasEncryptionHeader(stagedFile)) {
-                        transferResult = ErrorCode.INVALID_OPERATION;
-                    }
-                    try {
-                        stagedBytes = Math.addExact(stagedBytes, java.nio.file.Files.size(stagedFile));
-                    } catch (ArithmeticException exception) {
-                        transferResult = ErrorCode.STORAGE_QUOTA_EXCEEDED;
-                    }
-                    if (stagedBytes > AppConfig.maxVaultStorageBytes()) {
-                        transferResult = ErrorCode.STORAGE_QUOTA_EXCEEDED;
-                    }
-                } catch (FileTooLargeException exception) {
-                    transferResult = exception.fileSizeBytes() > maximumEncryptedFileSize
-                            ? ErrorCode.FILE_TOO_LARGE
-                            : ErrorCode.STORAGE_QUOTA_EXCEEDED;
-                } catch (FileAlreadyExistsException | IllegalArgumentException exception) {
-                    transferResult = ErrorCode.INVALID_OPERATION;
-                }
-            }
-
-            if (transferResult != ErrorCode.SUCCESS) {
-                audit("CHANGE_PASSWORD", transferResult, "staged-files-rejected");
-                replyForPasswordChange(out, transferResult);
-                return;
-            }
-
-            AuthenticationResult committed;
-            try {
-                if (!originalFiles.equals(vault.listFilesFrom(staging))) {
-                    audit("CHANGE_PASSWORD", ErrorCode.INVALID_OPERATION, "vault-contents-changed");
-                    replyForPasswordChange(out, ErrorCode.INVALID_OPERATION);
-                    return;
-                }
-                committed = vault.replaceRekeyedFiles(staging, migrationId,
-                        () -> authenticator.changePassword(
-                                username, currentPassword, newPassword, migrationId,
-                                wrappedFileKeys));
-            } catch (StorageQuotaExceededException exception) {
-                throw exception;
-            } catch (IOException exception) {
-                audit("CHANGE_PASSWORD", ErrorCode.INTERNAL_SERVER_ERROR, "vault-swap-failed");
-                replyForPasswordChange(out, ErrorCode.INTERNAL_SERVER_ERROR);
-                return;
-            }
-            if (committed == AuthenticationResult.AUTHENTICATED) {
-                authenticatedMigrationId = authenticator.getVaultMigrationId(username);
-                audit("CHANGE_PASSWORD", ErrorCode.SUCCESS, "files-reencrypted=" + fileCount);
-                replyForPasswordChange(out, ErrorCode.SUCCESS);
-            } else {
-                ErrorCode result = committed == AuthenticationResult.ACCOUNT_LOCKED
-                        ? ErrorCode.ACCOUNT_LOCKED
-                        : ErrorCode.AUTHENTICATION_FAILED;
-                audit("CHANGE_PASSWORD", result, "vault-rollback");
-                replyForPasswordChange(out, result);
-            }
-        } catch (StorageQuotaExceededException exception) {
-            audit("CHANGE_PASSWORD", ErrorCode.STORAGE_QUOTA_EXCEEDED, null);
-            replyForPasswordChange(out, ErrorCode.STORAGE_QUOTA_EXCEEDED);
+            AuthenticationResult result = authenticator.changePassword(
+                    username, currentPassword, newPassword);
+            ErrorCode error = result == AuthenticationResult.AUTHENTICATED
+                    ? ErrorCode.SUCCESS
+                    : result == AuthenticationResult.ACCOUNT_LOCKED
+                            ? ErrorCode.ACCOUNT_LOCKED : ErrorCode.AUTHENTICATION_FAILED;
+            audit("CHANGE_PASSWORD", error, null);
+            replyForPasswordChange(out, error);
         } catch (IllegalArgumentException exception) {
             ErrorCode result = passwordPolicyError(exception);
             audit("CHANGE_PASSWORD", result, null);
@@ -452,11 +333,6 @@ public class ClientHandler implements Runnable {
         } catch (IllegalStateException exception) {
             audit("CHANGE_PASSWORD", ErrorCode.INTERNAL_SERVER_ERROR, null);
             replyForPasswordChange(out, ErrorCode.INTERNAL_SERVER_ERROR);
-        } finally {
-            for (byte[] wrappedKey : wrappedFileKeys.values()) {
-                java.util.Arrays.fill(wrappedKey, (byte) 0);
-            }
-            vault.discardRekeyStagingDirectory(staging);
         }
     }
 
@@ -625,6 +501,15 @@ public class ClientHandler implements Runnable {
         String firstAnswer = in.readUTF();
         int secondQuestion = in.readInt();
         String secondAnswer = in.readUTF();
+        int publicKeyLength = in.readInt();
+        if (publicKeyLength <= 0 || publicKeyLength > 4096) {
+            auditAs(username, "CREATE_ACCOUNT", ErrorCode.INVALID_OPERATION, null);
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+            out.flush();
+            return;
+        }
+        byte[] publicKey = new byte[publicKeyLength];
+        in.readFully(publicKey);
         Authenticator authenticator = new Authenticator();
 
         try {
@@ -637,6 +522,7 @@ public class ClientHandler implements Runnable {
 
             authenticator.createUser(username, password,
                     firstQuestion, firstAnswer, secondQuestion, secondAnswer);
+            authenticator.savePublicKey(username, publicKey);
             auditAs(username, "CREATE_ACCOUNT", ErrorCode.SUCCESS, null);
             out.writeInt(ErrorCode.SUCCESS.getCode());
         } catch (IllegalArgumentException e) {
@@ -807,6 +693,51 @@ public class ClientHandler implements Runnable {
      * @param fileName vault file name to validate
      * @return {@code true} if the name has no unsafe path or control characters
      */
+    /** Saves an authenticated user's RSA public key. */
+    void handleSavePublicKey(DataInputStream in, DataOutputStream out) throws IOException {
+        if (username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+        int length = in.readInt();
+        if (length <= 0 || length > 4096) {
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+            out.flush();
+            return;
+        }
+        byte[] publicKey = new byte[length];
+        in.readFully(publicKey);
+        try {
+            new Authenticator().savePublicKey(username, publicKey);
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        }
+        out.flush();
+    }
+
+    /** Returns the authenticated user's RSA public key. */
+    void handleGetPublicKey(DataOutputStream out) throws IOException {
+        if (username == null) {
+            out.writeInt(ErrorCode.NOT_AUTHENTICATED.getCode());
+            out.flush();
+            return;
+        }
+        try {
+            byte[] publicKey = new Authenticator().getPublicKey(username);
+            out.writeInt(ErrorCode.SUCCESS.getCode());
+            out.writeInt(publicKey == null ? -1 : publicKey.length);
+            if (publicKey != null) {
+                out.write(publicKey);
+                java.util.Arrays.fill(publicKey, (byte) 0);
+            }
+        } catch (IllegalStateException exception) {
+            out.writeInt(ErrorCode.INTERNAL_SERVER_ERROR.getCode());
+        }
+        out.flush();
+    }
+
     private static boolean isSafeResetFile(String fileName) {
         return fileName != null && !fileName.isBlank()
                 && !fileName.equals(".") && !fileName.equals("..")

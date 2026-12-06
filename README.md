@@ -15,7 +15,7 @@ The client and the server communicate over TLS 1.3. The server handles each clie
 - Client-side AES-192-GCM encryption before upload, with a random independent key for every file and authenticated decryption after download
 - One vault directory per user, with a per-file size limit and a per-account storage quota
 - Multi-client server: one thread per connection, with locks per vault, per database and for the log
-- Password change that re-encrypts the whole vault on the client, with an atomic swap and rollback on the server
+- Password change that leaves the RSA key pair and wrapped file keys unchanged
 - Password recovery with two security questions (see below)
 - Export of the encrypted vault to a ZIP archive
 - Append-only audit log of operations, without passwords or file contents
@@ -153,12 +153,14 @@ Values are written with `DataOutputStream` / `DataInputStream` over the TLS sock
 | 2 | Get file | UTF file name | error code, then `int` wrapped-key length (`-1` if legacy/no key), wrapped key envelope if present, and a file packet if successful |
 | 3 | Delete file | UTF file name | error code |
 | 4 | List files | none | error code, `int` count, count × UTF name |
-| 5 | Create user | UTF username, UTF password, `int` question 1, UTF answer 1, `int` question 2, UTF answer 2 | error code |
+| 5 | Create user | UTF username, UTF password, `int` question 1, UTF answer 1, `int` question 2, UTF answer 2, `int` RSA public-key length, DER public key | error code |
 | 6 | Get storage usage | none | error code, `long` used bytes, `long` quota bytes |
 | 7 | Get wrapped file key | none | error code, `int` length (`-1` if none), key envelope |
-| 8 | Change password | UTF current password, UTF new password | error code; if successful the client sends `int` file count and, for each file, `int` wrapped-key length, the wrapped key envelope, and the re-encrypted file packet; the server sends a final error code |
+| 8 | Change password | UTF current password, UTF new password | error code |
 | 9 | Get password reset question | UTF username | error code, then `int` question id if successful |
 | 10 | Reset password | UTF username, `int` question id, UTF answer, UTF new password | error code; if successful: `int` file count, file packets; the client replies with a `boolean` (archive saved); the server sends a final error code |
+| 11 | Save public key | UTF username, `int` public-key length, DER public key | error code |
+| 12 | Get public key | none | error code, `int` length (`-1` if none), DER public key |
 
 All operations except 0, 5, 9 and 10 answer `NOT_AUTHENTICATED` when the connection has no authenticated session.
 
@@ -193,13 +195,13 @@ Files are encrypted by the client with AES-192 in GCM mode (`AES/GCM/NoPadding`)
 "JVAES192" (8 bytes) | nonce (12 bytes) | ciphertext + GCM tag
 ```
 
-An account wrapping key is derived locally from the account username and password with PBKDF2-HMAC-SHA-256 (600,000 iterations, 192 bits). The salt is the first 16 bytes of `SHA-256("JavaVault file key v1:" || username)`. This key wraps individual file keys and is never sent to the server.
+Each account has a randomly generated RSA-2048 public/private key pair. The private key is stored only in the client's local PKCS12 key store under `~/.javavault/keys/` and protected by the account password. It is never sent to the server. The DER-encoded public key is stored in the server's SQLite `users.public_key` column.
 
-Every uploaded file gets a newly generated random AES-192 key and 96-bit nonce. The client encrypts the file with that random key and wraps the key with the account wrapping key using AES-GCM. The wrapped key is stored in the server's SQLite `file_keys` table, keyed by username and file name. The server never receives the plaintext file key.
+Every uploaded file gets a newly generated random AES-192 key and 96-bit nonce. The client encrypts the file with that random key and wraps the AES key with the account RSA public key using `RSA/ECB/OAEPWithSHA-256AndMGF1Padding`. The RSA-wrapped file key is stored in the server's SQLite `file_keys` table, keyed by username and file name. The server receives neither plaintext file keys nor the user's private key.
 
-On download, the server sends the file ciphertext and its wrapped file key. The client unwraps the key with the account wrapping key and decrypts the file into a temporary file. The temporary file is moved to its final name only after the GCM tag has been verified; modified ciphertext is rejected and leaves no plaintext behind. Key separation means that each file is independently encrypted, although the account wrapping key still changes on an ordinary password change.
+On download, the server sends the file ciphertext and its RSA-wrapped file key. The client loads the private key locally and unwraps the file key, then decrypts the file into a temporary file. The temporary file is moved to its final name only after the GCM tag has been verified; modified ciphertext is rejected and leaves no plaintext behind.
 
-Changing the password makes the client download, decrypt and re-encrypt every file with a new random file key. The client wraps each replacement key with the new account wrapping key. The server stages the replacement files and wrapped keys, checks that the file list is unchanged, then swaps the vault directory and updates the password hash and key records together. If anything fails the original vault is restored, and an interrupted swap is recovered at the next successful login. Administrative password reset and password recovery clear the old per-file key envelopes.
+Changing or resetting the account password does not require re-encrypting vault files or rewrapping file keys. The RSA key pair remains independent of the password, except that the local private-key file is password-protected. This means a malicious or compromised server cannot derive the user's private key from the account password or unwrap file keys.
 
 ### Export
 
@@ -259,9 +261,9 @@ What the design protects against: eavesdropping on the network (TLS with a pinne
 
 What it does not guarantee:
 
-- **The server is trusted with the password.** The password is sent to the server (inside TLS) for authentication, and the account wrapping key is derived from that same password with a public procedure. A malicious or compromised *running* server could therefore derive the wrapping key and unwrap the stored file-key envelopes. Protection is against theft of stored server data, not against an actively hostile server. Deriving independent authentication and wrapping keys would improve this.
+- **The server is trusted with account availability.** The password is sent to the server (inside TLS) for authentication. File keys are instead protected with a client-held RSA private key and the server stores only public-key-wrapped envelopes, so a malicious or compromised server cannot unwrap them from server-side data or from the password alone. A compromised client can still disclose plaintext or private-key operations.
 - **File names and sizes are visible** to the server, and the GCM tag does not cover the file name, so a hostile server could swap or roll back files undetected.
-- **A weak password weakens the wrapping layer**: it protects the account and wraps every file key, and a forgotten password makes the wrapped file keys unrecoverable.
+- **A weak password weakens local private-key protection**: it protects the client-side PKCS12 key store, but it does not allow the server to unwrap file keys.
 - **Password recovery relies on three fixed security questions** and, once completed, empties the server-side vault.
 - **No protection against resource exhaustion**: one thread per connection with no cap or idle timeout, open account creation, and an expensive password hash per login attempt.
 - **Development certificates**: the generated certificate is self-signed with the password `changeit`; replace the certificates and the passwords before any real use.

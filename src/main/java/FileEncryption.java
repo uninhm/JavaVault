@@ -12,6 +12,10 @@ import java.nio.file.FileAlreadyExistsException;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.PublicKey;
 
 import java.util.Arrays;
 import java.util.function.IntConsumer;
@@ -23,6 +27,7 @@ import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
+import javax.crypto.Cipher;
 
 /**
  * Encrypts vault files on the client so the server only handles ciphertext.
@@ -41,6 +46,7 @@ final class FileEncryption {
     private static final int TAG_BITS = 128;
     static final long ENVELOPE_OVERHEAD_BYTES = MAGIC.length + NONCE_BYTES + TAG_BITS / Byte.SIZE;
     static final int WRAPPED_KEY_BYTES = KEY_WRAP_MAGIC.length + NONCE_BYTES + KEY_BITS / Byte.SIZE + TAG_BITS / Byte.SIZE;
+    static final int RSA_WRAPPED_KEY_BYTES = 256;
     private static final int BUFFER_SIZE = 8192;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -60,6 +66,29 @@ final class FileEncryption {
         } finally {
             Arrays.fill(keyBytes, (byte) 0);
         }
+    }
+
+    /** Generates a 2048-bit RSA key pair used to wrap file keys for an account. */
+    static KeyPair generateUserKeyPair() throws GeneralSecurityException {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048, RANDOM);
+        return generator.generateKeyPair();
+    }
+
+    /** Wraps a random file key with the user's RSA public key using OAEP-SHA-256. */
+    static byte[] wrapFileKey(SecretKey fileKey, PublicKey publicKey)
+            throws GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        cipher.init(Cipher.WRAP_MODE, publicKey);
+        return cipher.wrap(fileKey);
+    }
+
+    /** Unwraps a random file key with the user's RSA private key using OAEP-SHA-256. */
+    static SecretKey unwrapFileKey(byte[] wrappedKey, PrivateKey privateKey)
+            throws GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        cipher.init(Cipher.UNWRAP_MODE, privateKey);
+        return (SecretKey) cipher.unwrap(wrappedKey, "AES", Cipher.SECRET_KEY);
     }
 
     /**

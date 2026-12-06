@@ -19,6 +19,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import java.nio.file.attribute.PosixFilePermissions;
 
+import java.security.KeyPair;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.KeyFactory;
+import java.security.spec.X509EncodedKeySpec;
 import javax.crypto.SecretKey;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -34,6 +40,8 @@ public class SSLClient implements AutoCloseable {
     private final DataOutputStream out;
     private final DataInputStream in;
     private SecretKey fileEncryptionKey;
+    private PrivateKey userPrivateKey;
+    private PublicKey userPublicKey;
     private String authenticatedUsername;
 
     /**
@@ -91,45 +99,118 @@ public class SSLClient implements AutoCloseable {
         out.flush();
         ErrorCode result = ErrorCode.fromCode(in.readInt());
         fileEncryptionKey = null;
+        userPrivateKey = null;
+        userPublicKey = null;
         authenticatedUsername = null;
         if (result == ErrorCode.SUCCESS) {
-            byte[] wrappedKey = null;
             try {
-                SecretKey passwordKey = FileEncryption.deriveKey(username, password);
-                wrappedKey = getWrappedFileKey();
-                fileEncryptionKey = wrappedKey == null
-                        ? passwordKey
-                        : FileEncryption.unwrapFileKey(wrappedKey, passwordKey);
+                byte[] publicKeyBytes = getPublicKey();
+                if (publicKeyBytes == null) {
+                    KeyPair keyPair = FileEncryption.generateUserKeyPair();
+                    userPrivateKey = keyPair.getPrivate();
+                    userPublicKey = keyPair.getPublic();
+                    savePrivateKey(username, password, userPrivateKey);
+                    savePublicKey(username, userPublicKey);
+                } else {
+                    userPublicKey = KeyFactory.getInstance("RSA").generatePublic(
+                            new X509EncodedKeySpec(publicKeyBytes));
+                    try {
+                        userPrivateKey = loadPrivateKey(username, password);
+                    } catch (java.io.IOException exception) {
+                        throw exception;
+                    }
+                }
                 authenticatedUsername = username;
             } catch (GeneralSecurityException exception) {
-                throw new java.io.IOException("Could not derive the file encryption key", exception);
-            } finally {
-                if (wrappedKey != null) {
-                    java.util.Arrays.fill(wrappedKey, (byte) 0);
-                }
+                throw new java.io.IOException("Could not load the user's public/private key pair",
+                        exception);
             }
         }
         return result;
     }
 
-    private byte[] getWrappedFileKey() throws java.io.IOException {
-        out.writeInt(OperationCode.GET_WRAPPED_FILE_KEY.getCode());
+    private byte[] getPublicKey() throws java.io.IOException {
+        out.writeInt(OperationCode.GET_PUBLIC_KEY.getCode());
         out.flush();
         ErrorCode response = ErrorCode.fromCode(in.readInt());
         if (response != ErrorCode.SUCCESS) {
-            throw new java.io.IOException("Could not retrieve the encrypted file key: " + response);
+            throw new java.io.IOException("Could not retrieve the user's public key: " + response);
         }
-
         int length = in.readInt();
         if (length == -1) {
             return null;
         }
-        if (length != FileEncryption.WRAPPED_KEY_BYTES) {
-            throw new java.io.IOException("Server returned an invalid encrypted file key");
+        if (length <= 0 || length > 4096) {
+            throw new java.io.IOException("Server returned an invalid public key");
         }
-        byte[] wrappedKey = new byte[length];
-        in.readFully(wrappedKey);
-        return wrappedKey;
+        byte[] publicKey = new byte[length];
+        in.readFully(publicKey);
+        return publicKey;
+    }
+
+    private void savePublicKey(String username, PublicKey publicKey) throws java.io.IOException {
+        byte[] encoded = publicKey.getEncoded();
+        out.writeInt(OperationCode.SAVE_PUBLIC_KEY.getCode());
+        out.writeUTF(username);
+        out.writeInt(encoded.length);
+        out.write(encoded);
+        out.flush();
+        ErrorCode response = ErrorCode.fromCode(in.readInt());
+        if (response != ErrorCode.SUCCESS) {
+            throw new java.io.IOException("Could not save the user's public key: " + response);
+        }
+    }
+
+    private static Path privateKeyStorePath(String username) throws java.io.IOException {
+        if (username == null || username.isBlank()) {
+            throw new java.io.IOException("Username is required");
+        }
+        Path directory = Path.of(System.getProperty("user.home"), ".javavault", "keys");
+        Files.createDirectories(directory);
+        return directory.resolve(username + ".p12");
+    }
+
+    private static void savePrivateKey(String username, String password, PrivateKey privateKey)
+            throws java.io.IOException {
+        Path keyStorePath = privateKeyStorePath(username);
+        char[] passwordChars = password.toCharArray();
+        try {
+            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            keyStore.load(null, passwordChars);
+            keyStore.setKeyEntry("private-key", privateKey, passwordChars, null);
+            try (java.io.OutputStream output = Files.newOutputStream(keyStorePath,
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+                keyStore.store(output, passwordChars);
+            }
+        } catch (GeneralSecurityException exception) {
+            throw new java.io.IOException("Could not save the user's private key", exception);
+        } finally {
+            java.util.Arrays.fill(passwordChars, '\0');
+        }
+    }
+
+    private static PrivateKey loadPrivateKey(String username, String password)
+            throws java.io.IOException {
+        Path keyStorePath = privateKeyStorePath(username);
+        char[] passwordChars = password.toCharArray();
+        try (java.io.InputStream input = Files.newInputStream(keyStorePath)) {
+            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            keyStore.load(input, passwordChars);
+            java.security.Key key = keyStore.getKey("private-key", passwordChars);
+            if (!(key instanceof PrivateKey privateKey)
+                    || !"RSA".equals(privateKey.getAlgorithm())) {
+                throw new java.io.IOException("User private key is missing or invalid");
+            }
+            return privateKey;
+        } catch (java.nio.file.NoSuchFileException exception) {
+            throw new java.io.IOException(
+                    "The account private key is missing on this client", exception);
+        } catch (GeneralSecurityException exception) {
+            throw new java.io.IOException("Could not load the user's private key", exception);
+        } finally {
+            java.util.Arrays.fill(passwordChars, '\0');
+        }
     }
 
     /**
@@ -152,7 +233,7 @@ public class SSLClient implements AutoCloseable {
      * @throws java.io.IOException if encryption or network transfer fails
      */
     public ErrorCode sendFile(String filePath, IntConsumer progress) throws java.io.IOException {
-        if (fileEncryptionKey == null) {
+        if (userPublicKey == null) {
             return ErrorCode.NOT_AUTHENTICATED;
         }
         java.io.File file = new java.io.File(filePath);
@@ -169,7 +250,7 @@ public class SSLClient implements AutoCloseable {
         try {
             encrypted = FileEncryption.encrypt(file.toPath(), fileKey,
                     value -> progress.accept(value / 2));
-            wrappedFileKey = FileEncryption.wrapFileKey(fileKey, fileEncryptionKey);
+            wrappedFileKey = FileEncryption.wrapFileKey(fileKey, userPublicKey);
             long encryptedSize = Files.size(encrypted);
             if (encryptedSize - FileEncryption.ENVELOPE_OVERHEAD_BYTES > AppConfig.maxFileSizeBytes()) {
                 return ErrorCode.FILE_TOO_LARGE;
@@ -208,7 +289,7 @@ public class SSLClient implements AutoCloseable {
      * @throws java.io.IOException if transfer or authenticated decryption fails
      */
     public ErrorCode getFile(String fileName, String destinationPath) throws java.io.IOException {
-        if (fileEncryptionKey == null) {
+        if (userPrivateKey == null) {
             return ErrorCode.NOT_AUTHENTICATED;
         }
         out.writeInt(OperationCode.GET_FILE.getCode());
@@ -239,7 +320,7 @@ public class SSLClient implements AutoCloseable {
      * @throws java.io.IOException if the account is not authenticated or export fails
      */
     public void exportData(Path archivePath) throws java.io.IOException {
-        if (fileEncryptionKey == null || authenticatedUsername == null) {
+        if (userPrivateKey == null || authenticatedUsername == null) {
             throw new java.io.IOException("Not authenticated");
         }
 
@@ -375,15 +456,17 @@ public class SSLClient implements AutoCloseable {
             throws java.io.IOException {
         int wrappedKeyLength = in.readInt();
         byte[] wrappedKey = null;
-        SecretKey receivedFileKey = fileEncryptionKey;
-        if (wrappedKeyLength != -1) {
-            if (wrappedKeyLength != FileEncryption.WRAPPED_KEY_BYTES) {
+        SecretKey receivedFileKey = null;
+        if (wrappedKeyLength == -1) {
+            throw new java.io.IOException("Server returned no wrapped file key");
+        } else {
+            if (wrappedKeyLength != FileEncryption.RSA_WRAPPED_KEY_BYTES) {
                 throw new java.io.IOException("Server returned an invalid wrapped file key");
             }
             wrappedKey = new byte[wrappedKeyLength];
             in.readFully(wrappedKey);
             try {
-                receivedFileKey = FileEncryption.unwrapFileKey(wrappedKey, fileEncryptionKey);
+                receivedFileKey = FileEncryption.unwrapFileKey(wrappedKey, userPrivateKey);
             } catch (GeneralSecurityException exception) {
                 throw new java.io.IOException("Could not unwrap the file encryption key", exception);
             } finally {
@@ -481,136 +564,27 @@ public class SSLClient implements AutoCloseable {
     }
 
     /**
-     * Changes the account password after re-encrypting every vault file with the new key.
+     * Changes the account password without re-encrypting files or changing RSA file-key envelopes.
      *
      * @param currentPassword current account password
      * @param newPassword replacement password
      * @return password-change result
-     * @throws java.io.IOException if vault migration or protocol communication fails
+     * @throws java.io.IOException if protocol communication fails
      */
     public ErrorCode changePassword(String currentPassword, String newPassword) throws java.io.IOException {
-        if (fileEncryptionKey == null || authenticatedUsername == null) {
+        if (userPrivateKey == null || authenticatedUsername == null) {
             return ErrorCode.NOT_AUTHENTICATED;
         }
-
         try {
             PasswordPolicy.validate(newPassword);
         } catch (IllegalArgumentException exception) {
             return ErrorCode.WEAK_PASSWORD;
         }
-
-        Path transferDirectory = null;
-        Path plaintextDirectory = null;
-        Path encryptedDirectory = null;
-        java.util.Map<String, byte[]> rewrappedFileKeys = new java.util.HashMap<>();
-        boolean requestStarted = false;
-        try {
-            SecretKey newFileKey = FileEncryption.deriveKey(authenticatedUsername, newPassword);
-            Result<List<String>> files = listFiles();
-            if (files.errorCode() != ErrorCode.SUCCESS) {
-                return files.errorCode();
-            }
-            if (files.data().size() > 100_000) {
-                throw new java.io.IOException("Vault contains too many files to re-encrypt safely");
-            }
-
-            transferDirectory = createPrivateTempDirectory("javatvault-rekey-download-");
-            plaintextDirectory = createPrivateTempDirectory("javatvault-rekey-plaintext-");
-            encryptedDirectory = createPrivateTempDirectory("javatvault-rekey-encrypted-");
-            for (String fileName : files.data()) {
-                if (!isSafeExportFileName(fileName)) {
-                    throw new java.io.IOException("Vault contains an unsupported file name");
-                }
-                ErrorCode response = requestFile(fileName);
-                if (response != ErrorCode.SUCCESS) {
-                    throw new java.io.IOException(
-                            "Could not prepare vault file '" + fileName + "': " + response);
-                }
-                ReceivedEncryptedFile received = receiveEncryptedFile(fileName, transferDirectory);
-                Path oldCiphertext = received.path();
-                if (!FileEncryption.hasEncryptionHeader(oldCiphertext)) {
-                    throw new java.io.IOException(
-                            "Cannot change password while unencrypted legacy file '" + fileName + "' exists");
-                }
-
-                Path plaintext = plaintextDirectory.resolve(fileName);
-                Path newCiphertext = null;
-                SecretKey newFileKeyForFile = null;
-                byte[] rewrappedFileKey = null;
-                try {
-                    FileEncryption.decrypt(oldCiphertext, plaintextDirectory, fileName,
-                            received.fileKey());
-                    newFileKeyForFile = FileEncryption.generateFileKey();
-                    newCiphertext = FileEncryption.encrypt(plaintext, newFileKeyForFile);
-                    rewrappedFileKey = FileEncryption.wrapFileKey(newFileKeyForFile, newFileKey);
-                    rewrappedFileKeys.put(fileName, rewrappedFileKey);
-                    Files.copy(newCiphertext, encryptedDirectory.resolve(fileName));
-                } finally {
-                    Files.deleteIfExists(oldCiphertext);
-                    Files.deleteIfExists(plaintext);
-                    if (newCiphertext != null) {
-                        Files.deleteIfExists(newCiphertext);
-                    }
-                    if (newFileKeyForFile != null) {
-                        java.util.Arrays.fill(newFileKeyForFile.getEncoded(), (byte) 0);
-                    }
-                }
-            }
-
-            requestStarted = true;
-            out.writeInt(OperationCode.CHANGE_PASSWORD.getCode());
-            out.writeUTF(currentPassword);
-            out.writeUTF(newPassword);
-            out.flush();
-            ErrorCode prepared = ErrorCode.fromCode(in.readInt());
-            if (prepared != ErrorCode.SUCCESS) {
-                return prepared;
-            }
-
-            out.writeInt(files.data().size());
-            for (String fileName : files.data()) {
-                byte[] rewrappedFileKey = rewrappedFileKeys.get(fileName);
-                out.writeInt(rewrappedFileKey.length);
-                out.write(rewrappedFileKey);
-                new FileSender(out).send(encryptedDirectory.resolve(fileName).toFile(), fileName);
-            }
-            out.flush();
-            ErrorCode result = ErrorCode.fromCode(in.readInt());
-            if (result == ErrorCode.SUCCESS) {
-                fileEncryptionKey = newFileKey;
-            }
-            return result;
-        } catch (GeneralSecurityException exception) {
-            throw new java.io.IOException("Could not re-encrypt vault files with the new password", exception);
-        } catch (java.io.IOException exception) {
-            if (requestStarted) {
-                try {
-                    close();
-                } catch (java.io.IOException closeFailure) {
-                    exception.addSuppressed(closeFailure);
-                }
-            }
-            throw exception;
-        } finally {
-            for (byte[] wrappedKey : rewrappedFileKeys.values()) {
-                java.util.Arrays.fill(wrappedKey, (byte) 0);
-            }
-            try {
-                if (transferDirectory != null) {
-                    deleteDirectoryContents(transferDirectory);
-                }
-            } finally {
-                try {
-                    if (plaintextDirectory != null) {
-                        deleteDirectoryContents(plaintextDirectory);
-                    }
-                } finally {
-                    if (encryptedDirectory != null) {
-                        deleteDirectoryContents(encryptedDirectory);
-                    }
-                }
-            }
-        }
+        out.writeInt(OperationCode.CHANGE_PASSWORD.getCode());
+        out.writeUTF(currentPassword);
+        out.writeUTF(newPassword);
+        out.flush();
+        return ErrorCode.fromCode(in.readInt());
     }
 
     /** Deletes a file from the authenticated user's vault. */
@@ -668,6 +642,12 @@ public class SSLClient implements AutoCloseable {
      */
     public ErrorCode createUser(String username, String password, int firstQuestion, String firstAnswer,
             int secondQuestion, String secondAnswer) throws java.io.IOException {
+        KeyPair keyPair;
+        try {
+            keyPair = FileEncryption.generateUserKeyPair();
+        } catch (GeneralSecurityException exception) {
+            throw new java.io.IOException("Could not create the user's key pair", exception);
+        }
         out.writeInt(OperationCode.CREATE_USER.getCode());
         out.writeUTF(username);
         out.writeUTF(password);
@@ -675,8 +655,15 @@ public class SSLClient implements AutoCloseable {
         out.writeUTF(firstAnswer);
         out.writeInt(secondQuestion);
         out.writeUTF(secondAnswer);
+        byte[] publicKey = keyPair.getPublic().getEncoded();
+        out.writeInt(publicKey.length);
+        out.write(publicKey);
         out.flush();
-        return ErrorCode.fromCode(in.readInt());
+        ErrorCode result = ErrorCode.fromCode(in.readInt());
+        if (result == ErrorCode.SUCCESS) {
+            savePrivateKey(username, password, keyPair.getPrivate());
+        }
+        return result;
     }
 
     private record ReceivedEncryptedFile(Path path, SecretKey fileKey) {
@@ -686,6 +673,8 @@ public class SSLClient implements AutoCloseable {
     @Override
     public void close() throws java.io.IOException {
         fileEncryptionKey = null;
+        userPrivateKey = null;
+        userPublicKey = null;
         authenticatedUsername = null;
         if (socket != null) {
             socket.close();

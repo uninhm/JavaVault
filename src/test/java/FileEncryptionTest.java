@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 
 import javax.crypto.SecretKey;
+import java.security.KeyPair;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -85,6 +86,20 @@ class FileEncryptionTest {
         assertTrue(first.getEncoded().length == 24);
         assertTrue(second.getEncoded().length == 24);
         assertFalse(Arrays.equals(first.getEncoded(), second.getEncoded()));
+    }
+
+    @Test
+    void wrapsFileKeyWithPublicKeyAndOnlyPrivateKeyUnwrapsIt() throws Exception {
+        KeyPair alice = FileEncryption.generateUserKeyPair();
+        KeyPair bob = FileEncryption.generateUserKeyPair();
+        SecretKey fileKey = FileEncryption.generateFileKey();
+
+        byte[] wrapped = FileEncryption.wrapFileKey(fileKey, alice.getPublic());
+        SecretKey restored = FileEncryption.unwrapFileKey(wrapped, alice.getPrivate());
+
+        assertArrayEquals(fileKey.getEncoded(), restored.getEncoded());
+        assertThrows(java.security.GeneralSecurityException.class,
+                () -> FileEncryption.unwrapFileKey(wrapped, bob.getPrivate()));
     }
 
     @Test
