@@ -1,18 +1,18 @@
-import java.io.IOException;
 import java.io.DataInputStream;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.UUID;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.stream.Collectors;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Given a path, this class administrates the possible operations
@@ -41,7 +41,13 @@ class Vault {
     }
 
     public Path getFilePath(String filename) {
-        return this.path.resolve(filename);
+        Path target = path.resolve(filename).normalize();
+
+        // Prevent directory traversal attacks by ensuring the resolved path is within the vault directory
+        if (!path.equals(target.getParent()))
+            throw new IllegalArgumentException("Invalid file name");
+
+        return target;
     }
 
     public byte[] getFileContent(String filename) throws IOException {

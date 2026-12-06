@@ -459,7 +459,15 @@ public class ClientHandler implements Runnable {
 
         String fileName = in.readUTF();
         synchronized (vault.operationLock()) {
-            java.io.File file = vault.getFilePath(fileName).toFile();
+            java.io.File file;
+            try {
+                file = vault.getFilePath(fileName).toFile();
+            } catch (IllegalArgumentException exception) {
+                audit("DOWNLOAD", ErrorCode.INVALID_OPERATION, fileName);
+                out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
+                out.flush();
+                return;
+            }
             if (!file.isFile()) {
                 audit("DOWNLOAD", ErrorCode.FILE_NOT_FOUND, fileName);
                 out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
@@ -500,6 +508,9 @@ public class ClientHandler implements Runnable {
             vault.delete(fileName);
             audit("DELETE", ErrorCode.SUCCESS, fileName);
             out.writeInt(ErrorCode.SUCCESS.getCode());
+        } catch (IllegalArgumentException e) {
+            audit("DELETE", ErrorCode.INVALID_OPERATION, fileName);
+            out.writeInt(ErrorCode.INVALID_OPERATION.getCode());
         } catch (NoSuchFileException e) {
             audit("DELETE", ErrorCode.FILE_NOT_FOUND, fileName);
             out.writeInt(ErrorCode.FILE_NOT_FOUND.getCode());
