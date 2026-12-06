@@ -107,6 +107,29 @@ class VaultTest {
                 () -> vault.getFileContent("file1"));
     }
 
+    /**
+     * Verifies that file names cannot escape the vault directory.
+     *
+     * @throws IOException if setup or control operations fail
+     */
+    @Test
+    void rejectsDirectoryTraversalOutsideVault() throws IOException {
+        Path outsideFile = tempDirectory.resolve("someone-else.txt");
+        Files.writeString(outsideFile, "sensitive");
+
+        String traversalName = "../someone-else.txt";
+        assertThrows(IllegalArgumentException.class,
+                () -> vault.getFilePath(traversalName));
+        assertThrows(IllegalArgumentException.class,
+                () -> vault.getFileContent(traversalName));
+        assertThrows(IllegalArgumentException.class,
+                () -> vault.addFile(traversalName, "malicious".getBytes()));
+        assertThrows(IllegalArgumentException.class,
+                () -> vault.delete(traversalName));
+
+        assertEquals("sensitive", Files.readString(outsideFile));
+    }
+
     @Test
     void enforcesStorageQuotaAndDeletionFreesSpace() throws Exception {
         vault.addFile("existing.bin", new byte[8]);

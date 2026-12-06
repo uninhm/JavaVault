@@ -29,12 +29,70 @@ class ServerClientInteractionTest {
     private static final String TEST_USERNAME = "javatest_f7C91xQm_4Z2";
     private static final String TEST_PASSWORD = "StrongTestUser!123";
     private static final String NEW_TEST_PASSWORD = "NewStrongTestUser!456";
+    private static final String TRAVERSAL_TEST_USERNAME = "javatest_traversal_A8";
+    private static final String EXTERNAL_TEST_USERNAME = "javatest_external_B9";
     private static final String LEGACY_FILE_KEY_PASSWORD = "LegacyFileKey!789";
     private static final String TEST_FILE_NAME = "test.txt";
     private static final String SECOND_TEST_FILE_NAME = "second-test.txt";
 
     @TempDir
     Path tempDirectory;
+
+    /**
+     * Verifies that a client cannot download or delete a file outside its vault
+     * by supplying a directory-traversal file name.
+     *
+     * @throws Exception if setup or socket communication fails
+     */
+    @Test
+    void clientCannotAccessOrDeleteExternalVaultFile() throws Exception {
+        Authenticator authenticator = new Authenticator();
+        if (authenticator.isUsernameAvailable(TRAVERSAL_TEST_USERNAME)) {
+            authenticator.createUser(TRAVERSAL_TEST_USERNAME, TEST_PASSWORD);
+        } else {
+            authenticator.setPassword(TRAVERSAL_TEST_USERNAME, TEST_PASSWORD);
+        }
+
+        Path vaultsDirectory = Path.of(AppConfig.vaultsDir());
+        Files.createDirectories(vaultsDirectory);
+        Path externalFile = vaultsDirectory.resolve(EXTERNAL_TEST_USERNAME)
+                .resolve("external.txt");
+        Files.createDirectories(externalFile.getParent());
+        Files.writeString(externalFile, "outside-account-secret");
+
+        try (ServerSocket server = new ServerSocket(0)) {
+            Thread serverThread = new Thread(() -> {
+                try (Socket socket = server.accept()) {
+                    new ClientHandler(socket).run();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            try (Socket socket = new Socket("localhost", server.getLocalPort());
+                 DataOutputStream out = new DataOutputStream(
+                         new BufferedOutputStream(socket.getOutputStream()));
+                 DataInputStream in = new DataInputStream(
+                         new BufferedInputStream(socket.getInputStream()));
+                 SSLClient client = new SSLClient(in, out)) {
+                assertEquals(ErrorCode.SUCCESS,
+                        client.authenticate(TRAVERSAL_TEST_USERNAME, TEST_PASSWORD));
+
+                String traversalName = "../" + EXTERNAL_TEST_USERNAME + "/external.txt";
+                assertEquals(ErrorCode.INVALID_OPERATION,
+                        client.getFile(traversalName, tempDirectory.resolve("download").toString()));
+                assertEquals(ErrorCode.INVALID_OPERATION,
+                        client.deleteFile(traversalName));
+            }
+
+            serverThread.join(5000);
+        }
+
+        assertEquals("outside-account-secret", Files.readString(externalFile));
+        assertFalse(Files.exists(tempDirectory.resolve("download").resolve("external.txt")));
+    }
 
     /** Starts a local server and verifies authentication, upload, list, download, and delete. */
     @Test
